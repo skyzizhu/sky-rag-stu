@@ -504,7 +504,8 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
 
 
 
-@st.dialog(t("manage.file_actions.title"), width="large")
+@st.dialog(t("manage.file_actions.title"), width="large",
+           on_dismiss=lambda *_: st.session_state.pop("manage_file_actions_request", None))
 @_guard_management_database
 def manage_file_actions() -> None:
     """当前勾选文件的操作面板；单选时提供该文件的完整管理（原列表下方全部能力）。"""
@@ -531,16 +532,17 @@ def manage_file_actions() -> None:
     st.caption(t("manage.file_actions.selected", n=len(selected_documents), names=names))
 
     def _close():
-        # 无持久标记：整页重跑后弹框不会自动重开（X 关闭同理）
+        st.session_state.pop("manage_file_actions_request", None)
         st.rerun()
 
     def _request_manage_remove(delete_files: bool) -> None:
-        # 打开移除确认框（顶层调度）；本面板随整页重跑自动关闭
+        # 打开移除确认框（顶层调度）；同时关闭本面板
         st.session_state["manage_remove_request"] = {
             "paths": [item["path"] for item in selected_documents],
             "names": [item["source"] for item in selected_documents],
             "delete_files": delete_files,
         }
+        st.session_state.pop("manage_file_actions_request", None)
         st.rerun()
 
     remove_index_col, remove_disk_col = st.columns(2)
@@ -3373,8 +3375,9 @@ def page_manage():
         _reset_manage_table()
 
     def _open_manage_file_actions():
-        # 回调内直接调用弹框函数（同员工选择器模式）。无持久标记——
-        # 弹框只会由本按钮打开，X/取消关闭后不会再自动弹出。
+        # 设置标记（重跑后由顶层调度保持/重开弹框）并立即打开一次。
+        # 标记只由本按钮设置；X 关闭时经 on_dismiss 清除——不会自动弹出。
+        st.session_state["manage_file_actions_request"] = True
         manage_file_actions()
 
     # 工具栏先占位，表格勾选后在同一轮脚本内重绘（见下方 _render_toolbar 调用）——
@@ -4372,5 +4375,7 @@ elif st.session_state.pop("history_clear_request", None):
     confirm_history_clear()
 elif st.session_state.get("manage_remove_request"):
     confirm_manage_remove()
+elif st.session_state.get("manage_file_actions_request"):
+    manage_file_actions()
 elif st.session_state.get("logout_request"):
     confirm_logout()
