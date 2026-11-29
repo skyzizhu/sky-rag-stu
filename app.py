@@ -262,10 +262,252 @@ def _guard_management_database(render):
     return guarded
 
 
-@st.dialog(t("manage.file_actions.title"), width="medium")
+def _visibility_selector_without_picker(key: str, current=None) -> dict | None:
+    """弹框内可用的 ACL 选择器：受限员工用内嵌多选，不打开员工选择弹框。
+
+    Streamlit 弹框不可嵌套（dialog_decorator._assert_no_nested_dialogs），
+    管理弹框里的受限授权改用普通 multiselect 列出在职员工，功能等价。"""
+    groups = list(current.get("allowed_groups", []) or []) if current is not None else []
+    users = list(current.get("allowed_users", []) or []) if current is not None else []
+    initial = {"公开": "public", "内部": "internal", "受限": "restricted"}[
+        _visibility_classification(groups, users)] if current is not None else "internal"
+    st.session_state.setdefault(f"{key}_allowed_users", users)
+    levels = ["public", "internal", "restricted"]
+    level = st.radio(t("visibility.level"), levels, index=levels.index(initial),
+                     format_func=lambda value: t(f"visibility.{value}"),
+                     key=f"{key}_visibility", horizontal=True, help=t("visibility.help"))
+    if level == "public":
+        st.caption(t("visibility.public.hint"))
+        return {"allowed_groups": ["all"], "allowed_users": [], "classification": "公开"}
+    if level == "internal":
+        departments = auth_db.list_departments(include_disabled=False)
+        options = list(dict.fromkeys(d["permission_key"] for d in departments
+                                    if d.get("permission_key") and d["permission_key"] != "all"))
+        if current is not None:
+            options = list(dict.fromkeys(options + [g for g in groups if g != "all"]))
+        own = st.session_state.get("auth_user") or {}
+        own_key = auth_db.department_permission_key(own.get("department"), own.get("department_id"))
+        defaults = [g for g in groups if g in options] if current is not None else (
+            [own_key] if own_key in options else [])
+        selected = st.multiselect(
+            t("visibility.departments"), options, default=defaults, key=f"{key}_allowed_groups",
+            format_func=auth_db.department_label, help=t("upload.groups.internal.help"),
+            disabled=not options,
+        )
+        if not selected:
+            st.error(t("visibility.internal.required") if options else t("visibility.internal.no_departments"))
+            return None
+        return {"allowed_groups": list(selected), "allowed_users": [], "classification": "内部"}
+    employees = _visibility_active_employees()
+    options = [e["username"] for e in employees]
+    labels = {e["username"]: _visibility_employee_label(e) for e in employees}
+    selected = st.multiselect(
+        t("visibility.employees.choose"), options,
+        default=[u for u in users if u in options], key=f"{key}_allowed_users",
+        format_func=lambda u: labels.get(u, u), help=t("visibility.employees.help"),
+    )
+    if not selected:
+        st.error(t("visibility.restricted.required"))
+        return None
+    return {"allowed_groups": [], "allowed_users": list(selected), "classification": "受限"}
+
+
+def _render_single_document_management(d: dict, project_catalog: dict) -> None:
+    """单文件管理面板：概要、重新入库/归档/恢复/重新抓取、原子表单、权限与知识卡片。"""
+    head_l, head_r = st.columns([2.2, 1])
+    with head_l:
+        origin = read_snapshot_origin(cfg.knowledge_dir / d["path"]) or {}
+        status_tag = tag("✅ active", "green") if d["status"] == "active" else tag("🗄 archive", "amber")
+        st.markdown(
+            f"### {('🌐' if origin else '📄')} {html.escape(str(d['source']))}　{status_tag}"
+            + tag(f"🗂 {html.escape(domain_label(str(d['domain'])))}", "blue")
+            + tag(html.escape(t("common.doc_type")) + ": "
+                  + html.escape(str(d.get("doc_type") or "").strip() or t("doc_type.unclassified")), "blue")
+            + tag(html.escape(t("common.department")) + ": "
+                  + html.escape(str(d.get("department") or "").strip() or t("department.unspecified")), "blue")
+            + (tag("🏷 " + html.escape(" / ".join(d["topic"]))) if d["topic"] else "")
+            + tag(f"v{html.escape(str(d['version']))}", "green")
+            + tag("🔒 " + html.escape(_visibility_label(d.get("classification"))), "blue"),
+            unsafe_allow_html=True,
+        )
+        st.caption(t("manage.detail.cards", id=d["document_id"], n=d["chunks"]))
+        st.caption(t("version.detail", value=d.get("document_version") or t("version.empty"),
+                     source=t("version.manual") if d.get("document_version_source") == "manual"
+                     else d.get("document_version_source") or "—"))
+        st.caption(t("version.revision_note"))
+        if d.get("document_version_status") == "needs_review":
+            st.warning(t("version.conflict"))
+        if d.get("document_version_evidence"):
+            with st.expander(t("version.evidence")):
+                st.dataframe(d["document_version_evidence"], hide_index=True, width="stretch")
+        if origin:
+            if origin.get("title") and origin["title"] != d["source"]:
+                st.caption(f"{t('manage.col.url')}：{html.escape(origin['title'])}")
+            st.markdown(f'{t("manage.detail.origin")}'
+                        f'[({html.escape(origin["url"])})]({html.escape(origin["url"])})',
+                        unsafe_allow_html=True)
+    with head_r:
+        is_archived = d["path"].split("/")[0] == "archive"
+        btn1, btn2, btn3 = st.columns(3)
+        reingest_btn = btn1.button(t("manage.act.reingest"), width="stretch", key="act_reingest",
+                                   help=t("manage.act.reingest.help"))
+        refetch_btn = (btn1.button(t("manage.act.refetch"), width="stretch", key="act_refetch",
+                                   disabled=is_archived, help=t("manage.act.refetch.help"))
+                       if origin else None)
+        archive_btn = btn2.button(t("manage.act.archive"), width="stretch", key="act_archive",
+                                  disabled=is_archived, help=t("manage.act.archive.help"))
+        restore_btn = btn2.button(t("manage.act.restore"), width="stretch", key="act_restore",
+                                  disabled=not is_archived, help=t("manage.act.restore.help"))
+
+        _owner = str((st.session_state.get("auth_user") or {}).get("username") or "")
+        actions = [
+            (reingest_btn, lambda: reingest_file(d["path"], owner=_owner)),
+            (archive_btn, lambda: archive_file(d["path"], owner=_owner)),
+            (restore_btn, lambda: restore_file(d["path"], owner=_owner)),
+        ]
+        if refetch_btn:
+            actions.append((refetch_btn, lambda: refetch_web_page(d["path"], owner=_owner)))
+        for btn, fn in actions:
+            if btn:
+                try:
+                    info = fn()
+                    st.toast(info["message"], icon="✅")
+                    # 表格数据变了（状态/版本列），必须换新 key 让 data_editor 重建
+                    st.session_state["manage_table_revision"] = \
+                        st.session_state.get("manage_table_revision", 0) + 1
+                    st.rerun()
+                except (ManageError, ApiException, VectorStoreError, OSError) as exc:
+                    _show_management_error(exc)
+
+    # 独立原子表单：仅保存当前文档的类型，绝不连带提交其他档案/权限输入。
+    _type_suffix = f"{d['document_id']}_{d['version']}_{st.session_state.get('manage_table_revision', 0)}"
+    with st.form(key=f"doc_type_form_{_type_suffix}"):
+        new_doc_type = st.text_input(t("common.doc_type"), value=d.get("doc_type") or "",
+                                     max_chars=80, key=f"ed_doc_type_{_type_suffix}",
+                                     help=t("doc_type.help"))
+        save_doc_type = st.form_submit_button(t("doc_type.save"))
+    if save_doc_type:
+        try:
+            info = update_metadata(d["path"], {"doc_type": normalize_doc_type(new_doc_type)})
+            st.session_state["manage_action_notice"] = info["message"]
+            st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
+            st.rerun()
+        except (ManageError, ValueError) as exc:
+            st.error(str(exc))
+
+    # 独立原子表单：仅保存当前文档的归属部门（清空=未指定），绝不连带提交其他档案/权限输入。
+    _current_department = str(d.get("department") or "").strip()
+    _dep_edit_choices = document_department_options(_current_department)
+    _department_suffix = f"{d['document_id']}_{d['version']}_{st.session_state.get('manage_table_revision', 0)}"
+    with st.form(key=f"department_form_{_department_suffix}"):
+        new_department = st.selectbox(
+            t("common.department"), _dep_edit_choices,
+            format_func=lambda v: t("department.unspecified") if v == "" else v,
+            index=_dep_edit_choices.index(_current_department),
+            key=f"ed_department_{_department_suffix}",
+            help=t("department.filter.help"))
+        save_department = st.form_submit_button(t("department.save"))
+    if save_department:
+        try:
+            info = update_metadata(d["path"], {"department": new_department})
+            st.session_state["manage_action_notice"] = info["message"]
+            st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
+            st.rerun()
+        except (ManageError, ValueError) as exc:
+            st.error(str(exc))
+
+    current_project = d.get("project_id")
+    project_options = [None, *project_catalog]
+    if current_project not in project_options:
+        project_options.append(current_project)
+    with st.form(key=f"project_form_{_department_suffix}"):
+        new_project = st.selectbox(
+            t("common.project"), project_options,
+            format_func=lambda pid: project_label(pid, project_catalog),
+            index=project_options.index(current_project),
+        )
+        save_project = st.form_submit_button(t("project.save"))
+    if save_project:
+        try:
+            info = update_metadata(d["path"], {"project_id": new_project})
+            st.session_state["manage_action_notice"] = info["message"]
+            st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
+            st.rerun()
+        except (ManageError, ValueError) as exc:
+            st.error(str(exc))
+
+    # Permission changes are isolated from archive/project/department edits.
+    # The selector stays outside st.form so its real dialog can rerun on search.
+    with st.container(border=True):
+        st.markdown(f"**{t('visibility.edit.title')}**")
+        # 弹框内不可再嵌套员工选择弹框：受限员工用内嵌多选（功能等价）
+        permission_acl = _visibility_selector_without_picker(f"permission_{_department_suffix}", current=d)
+        with st.form(key=f"permission_form_{_department_suffix}"):
+            save_permissions = st.form_submit_button(t("visibility.save"), disabled=permission_acl is None)
+        if save_permissions and permission_acl is not None:
+            try:
+                info = update_metadata(d["path"], {
+                    "allowed_groups": permission_acl["allowed_groups"],
+                    "allowed_users": permission_acl["allowed_users"],
+                })
+                st.session_state["manage_action_notice"] = info["message"]
+                st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
+                st.rerun()
+            except (ManageError, ValueError) as exc:
+                st.error(str(exc))
+
+    # 档案编辑（V3.4）：key 绑定当前文档——固定 key 会让切换文档后沿用
+    # 上一个文档的输入值，保存时把 A 的档案写进 B
+    with st.expander(t("manage.edit.title")):
+        _ed_suffix = d["document_id"]
+        new_title = st.text_input(t("manage.edit.title.label"),
+                                  value=d.get("source") or "",
+                                  key=f"ed_title_{_ed_suffix}")
+        new_topic = st.text_input(t("manage.edit.topic"), value=", ".join(d["topic"]),
+                                  key=f"ed_topic_{_ed_suffix}")
+        new_version = st.text_input(t("manage.edit.version"), value=d["version"],
+                                    key=f"ed_ver_{_ed_suffix}")
+        _declared_suffix = f"{_ed_suffix}_{d['version']}_{d.get('version_content_hash', '')}_{st.session_state.get('manage_table_revision', 0)}"
+        declared_version = st.text_input(t("version.col.declared"), value=d.get("document_version") or "",
+                                         key=f"ed_declared_{_declared_suffix}")
+        confirm_version = st.checkbox(t("version.confirm"), key=f"ed_confirm_{_declared_suffix}",
+                                      disabled=d["status"] not in ("active", "archive"))
+        if st.button(t("manage.edit.save"), type="primary"):
+            updates = {"title": new_title,
+                       "topic": [t.strip() for t in new_topic.split(",") if t.strip()]}
+            if new_version != d["version"]:
+                updates["version"] = new_version
+            try:
+                if confirm_version:
+                    if new_version != d["version"]:
+                        raise ManageError(t("version.no_revision_change"))
+                    __import__("src.manage", fromlist=["confirm_document_version"]).confirm_document_version(
+                        d["path"], declared_version, d["version"], d.get("version_content_hash", ""))
+                info = __import__("src.manage", fromlist=["update_metadata"]).update_metadata(d["path"], updates)
+                st.toast(info["message"], icon="✅")
+                st.session_state["manage_table_revision"] = \
+                    st.session_state.get("manage_table_revision", 0) + 1
+                st.rerun()
+            except ManageError as exc:
+                st.error(str(exc))
+
+    payloads = store.chunks_by_document(d["document_id"], filters=_viewer_filters())
+    st.markdown(t("manage.cards.title", n=len(payloads)))
+    for payload in payloads:
+        head = t("manage.card.head", chunk_id=payload.get("chunk_id", "?"),
+                 section=payload.get("section") or "-", page=payload.get("page") or "-")
+        with st.expander(head):
+            # 网页抓取的卡片原文不可信，进 HTML div 前必须转义
+            safe_chunk = html.escape(payload.get("text", ""))
+            st.markdown(f"<div class='chunk-quote'>{safe_chunk}</div>",
+                        unsafe_allow_html=True)
+
+
+
+@st.dialog(t("manage.file_actions.title"), width="large")
 @_guard_management_database
 def manage_file_actions() -> None:
-    """对当前勾选文件的操作面板（与列表下方的操作区共用同一批执行函数）。"""
+    """当前勾选文件的操作面板；单选时提供该文件的完整管理（原列表下方全部能力）。"""
     if not require_perm("manage"):
         return
     selected_ids = set(st.session_state.get("manage_selected_documents", []))
@@ -288,13 +530,12 @@ def manage_file_actions() -> None:
         names += f" 等 {len(selected_documents)} 个"
     st.caption(t("manage.file_actions.selected", n=len(selected_documents), names=names))
 
-    def _refresh_table():
-        st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
+    def _close():
         st.session_state.pop("manage_file_actions_request", None)
         st.rerun()
 
     if len(selected_documents) > 1:
-        # 多选：仅批量移除，仍经既有确认框二次确认
+        # 多选：批量移除（仍经既有确认框二次确认）
         st.info(t("manage.multi_note"))
         remove_index_col, remove_disk_col = st.columns(2)
         if remove_index_col.button(
@@ -306,8 +547,7 @@ def manage_file_actions() -> None:
                 "names": [item["source"] for item in selected_documents],
                 "delete_files": False,
             }
-            st.session_state.pop("manage_file_actions_request", None)
-            st.rerun()
+            _close()
         if remove_disk_col.button(
             t("manage.remove_disk"), icon=":material/delete_forever:", width="stretch",
             key="manage_actions_remove_disk", help=t("manage.remove_disk.help"),
@@ -317,46 +557,18 @@ def manage_file_actions() -> None:
                 "names": [item["source"] for item in selected_documents],
                 "delete_files": True,
             }
-            st.session_state.pop("manage_file_actions_request", None)
-            st.rerun()
+            _close()
         if st.button(t("common.cancel"), width="stretch", key="manage_actions_close_multi"):
-            st.session_state.pop("manage_file_actions_request", None)
-            st.rerun()
+            _close()
         return
 
-    # 单选：与列表下方「文件操作」一致（网页快照额外提供「重新抓取」）
+    # 单选：完整文件管理（概要/操作按钮/原子表单/权限/档案编辑/知识卡片）。
+    # 面板内的操作保持面板打开（只 bump 表格 revision），便于连续编辑。
     d = selected_documents[0]
-    origin = read_snapshot_origin(cfg.knowledge_dir / d["path"])
-    is_archived = d["path"].split("/")[0] == "archive"
-    _owner = str((st.session_state.get("auth_user") or {}).get("username") or "")
-    st.markdown(f"### {'🌐' if origin else '📄'} {html.escape(str(d['source']))}")
-
-    def _run(fn):
-        try:
-            info = fn()
-            st.toast(info["message"], icon="✅")
-            _refresh_table()
-        except (ManageError, ApiException, VectorStoreError, OSError) as exc:
-            _show_management_error(exc)
-
-    btn1, btn2 = st.columns(2)
-    if btn1.button(t("manage.act.reingest"), width="stretch", key="manage_actions_reingest",
-                   help=t("manage.act.reingest.help")):
-        _run(lambda: reingest_file(d["path"], owner=_owner))
-    if origin and btn1.button(t("manage.act.refetch"), width="stretch", key="manage_actions_refetch",
-                             disabled=is_archived, help=t("manage.act.refetch.help")):
-        _run(lambda: refetch_web_page(d["path"], owner=_owner))
-    if is_archived:
-        if btn2.button(t("manage.act.restore"), width="stretch", key="manage_actions_restore",
-                       help=t("manage.act.restore.help")):
-            _run(lambda: restore_file(d["path"], owner=_owner))
-    else:
-        if btn2.button(t("manage.act.archive"), width="stretch", key="manage_actions_archive",
-                       help=t("manage.act.archive.help")):
-            _run(lambda: archive_file(d["path"], owner=_owner))
+    project_catalog = {p["id"]: p for p in projects.list_projects()}
+    _render_single_document_management(d, project_catalog)
     if st.button(t("common.cancel"), width="stretch", key="manage_actions_close"):
-        st.session_state.pop("manage_file_actions_request", None)
-        st.rerun()
+        _close()
 
 
 @st.dialog(t("dialog.remove.title"), width="small")
@@ -3165,37 +3377,44 @@ def page_manage():
     def _open_manage_file_actions():
         st.session_state["manage_file_actions_request"] = True
 
-    # 「文件操作」高亮主按钮在最左；未勾选任何文件时整个按钮隐藏，勾选后才出现。
-    # 列宽按按钮实际内容分配：主按钮带图标+「文件操作」需 ~130px 才不被截断。
-    list_head, actions_col, select_col, clear_col = st.columns(
-        [4.2, 1.45, 1.5, 1.25], vertical_alignment="center")
-    list_head.markdown(f"{t('manage.list_header')}　<span style='color:var(--text-muted);font-size:.78rem'>"
-                       f"{t('manage.list_stats', n=len(filtered), m=len(selected_ids))}</span>",
-                       unsafe_allow_html=True)
-    if selected_ids:
-        actions_col.button(
-            t("manage.file_actions"),
-            icon=":material/folder_open:",
-            type="primary",
-            width="stretch",
-            key="manage_file_actions",
-            help=t("manage.file_actions.help"),
-            on_click=_open_manage_file_actions,
-        )
-    select_col.button(
-        t("manage.select_all"),
-        width="stretch",
-        key="manage_select_all",
-        disabled=not filtered or len(selected_ids) == len(visible_ids),
-        on_click=_select_visible_documents,
-    )
-    clear_col.button(
-        t("manage.clear_selection"),
-        width="stretch",
-        key="manage_clear_selection",
-        disabled=not selected_ids,
-        on_click=_clear_visible_documents,
-    )
+    # 工具栏先占位，表格勾选后在同一轮脚本内重绘（见下方 _render_toolbar 调用）——
+    # 勾选不再触发二次 st.rerun，列表不闪烁。
+    toolbar_slot = st.empty()
+
+    def _render_toolbar():
+        # 「文件操作」高亮主按钮在最左；未勾选任何文件时整个按钮隐藏，勾选后才出现。
+        # 列宽按按钮实际内容分配：主按钮带图标+「文件操作」需 ~130px 才不被截断。
+        with toolbar_slot.container():
+            list_head, actions_col, select_col, clear_col = st.columns(
+                [4.2, 1.45, 1.5, 1.25], vertical_alignment="center")
+            list_head.markdown(
+                f"{t('manage.list_header')}　<span style='color:var(--text-muted);font-size:.78rem'>"
+                f"{t('manage.list_stats', n=len(filtered), m=len(selected_ids))}</span>",
+                unsafe_allow_html=True)
+            if selected_ids:
+                actions_col.button(
+                    t("manage.file_actions"),
+                    icon=":material/folder_open:",
+                    type="primary",
+                    width="stretch",
+                    key="manage_file_actions",
+                    help=t("manage.file_actions.help"),
+                    on_click=_open_manage_file_actions,
+                )
+            select_col.button(
+                t("manage.select_all"),
+                width="stretch",
+                key="manage_select_all",
+                disabled=not filtered or len(selected_ids) == len(visible_ids),
+                on_click=_select_visible_documents,
+            )
+            clear_col.button(
+                t("manage.clear_selection"),
+                width="stretch",
+                key="manage_clear_selection",
+                disabled=not selected_ids,
+                on_click=_clear_visible_documents,
+            )
 
     def _reset_manage_page():
         st.session_state["manage_page"] = 1
@@ -3288,248 +3507,9 @@ def page_manage():
         row["_id"] for row in records if row.get(t("manage.col.select"))
     }
     st.session_state[selection_key] = sorted(updated_ids)
-    if updated_ids != selected_ids:
-        st.rerun()  # 同步列表头部计数和全选/清空按钮状态。
     selected_ids = updated_ids
-
-    if not selected_ids:
-        return
-
-    selected_documents = []
-    selected_paths: set[str] = set()
-    for item in filtered:
-        if item["document_id"] in selected_ids and item["path"] not in selected_paths:
-            selected_documents.append(item)
-            selected_paths.add(item["path"])
-
-    def _request_manage_remove(delete_files: bool) -> None:
-        st.session_state["manage_remove_request"] = {
-            "paths": [item["path"] for item in selected_documents],
-            "names": [item["source"] for item in selected_documents],
-            "delete_files": delete_files,
-        }
-
-    st.markdown(t("manage.batch") if len(selected_documents) > 1 else t("manage.single"))
-    action_info, remove_index_col, remove_disk_col = st.columns(
-        [2.2, 1.35, 1.7], vertical_alignment="center"
-    )
-    action_info.caption(
-        t("manage.selected_info", n=len(selected_documents))
-    )
-    remove_index_col.button(
-        t("manage.remove_index"),
-        icon=":material/delete_sweep:",
-        width="stretch",
-        key="manage_remove_index",
-        help=t("manage.remove_index.help"),
-        on_click=_request_manage_remove,
-        args=(False,),
-    )
-    remove_disk_col.button(
-        t("manage.remove_disk"),
-        icon=":material/delete_forever:",
-        width="stretch",
-        key="manage_remove_disk",
-        help=t("manage.remove_disk.help"),
-        on_click=_request_manage_remove,
-        args=(True,),
-    )
-
-    if len(selected_ids) > 1:
-        st.info(t("manage.multi_note"))
-        return
-
-    selected_id = next(iter(selected_ids))
-    choices = [item for item in filtered if item["document_id"] == selected_id]
-    d = next((item for item in choices if item["status"] in ("active", "archive")), choices[0])
-    st.divider()
-
-    head_l, head_r = st.columns([2.2, 1])
-    with head_l:
-        origin = origins.get(d["path"]) or {}
-        status_tag = tag("✅ active", "green") if d["status"] == "active" else tag("🗄 archive", "amber")
-        st.markdown(
-            f"### {('🌐' if origin else '📄')} {html.escape(str(d['source']))}　{status_tag}"
-            + tag(f"🗂 {html.escape(domain_label(str(d['domain'])))}", "blue")
-            + tag(html.escape(t("common.doc_type")) + ": "
-                  + html.escape(str(d.get("doc_type") or "").strip() or t("doc_type.unclassified")), "blue")
-            + tag(html.escape(t("common.department")) + ": "
-                  + html.escape(str(d.get("department") or "").strip() or t("department.unspecified")), "blue")
-            + (tag("🏷 " + html.escape(" / ".join(d["topic"]))) if d["topic"] else "")
-            + tag(f"v{html.escape(str(d['version']))}", "green")
-            + tag("🔒 " + html.escape(_visibility_label(d.get("classification"))), "blue"),
-            unsafe_allow_html=True,
-        )
-        st.caption(t("manage.detail.cards", id=d["document_id"], n=d["chunks"]))
-        st.caption(t("version.detail", value=d.get("document_version") or t("version.empty"),
-                     source=t("version.manual") if d.get("document_version_source") == "manual"
-                     else d.get("document_version_source") or "—"))
-        st.caption(t("version.revision_note"))
-        if d.get("document_version_status") == "needs_review":
-            st.warning(t("version.conflict"))
-        if d.get("document_version_evidence"):
-            with st.expander(t("version.evidence")):
-                st.dataframe(d["document_version_evidence"], hide_index=True, width="stretch")
-        if origin:
-            if origin.get("title") and origin["title"] != d["source"]:
-                st.caption(f"{t('manage.col.url')}：{html.escape(origin['title'])}")
-            st.markdown(f'{t("manage.detail.origin")}'
-                        f'[({html.escape(origin["url"])})]({html.escape(origin["url"])})',
-                        unsafe_allow_html=True)
-    with head_r:
-        is_archived = d["path"].split("/")[0] == "archive"
-        btn1, btn2, btn3 = st.columns(3)
-        reingest_btn = btn1.button(t("manage.act.reingest"), width="stretch", key="act_reingest",
-                                   help=t("manage.act.reingest.help"))
-        refetch_btn = (btn1.button(t("manage.act.refetch"), width="stretch", key="act_refetch",
-                                   disabled=is_archived, help=t("manage.act.refetch.help"))
-                       if origin else None)
-        archive_btn = btn2.button(t("manage.act.archive"), width="stretch", key="act_archive",
-                                  disabled=is_archived, help=t("manage.act.archive.help"))
-        restore_btn = btn2.button(t("manage.act.restore"), width="stretch", key="act_restore",
-                                  disabled=not is_archived, help=t("manage.act.restore.help"))
-
-        _owner = str((st.session_state.get("auth_user") or {}).get("username") or "")
-        actions = [
-            (reingest_btn, lambda: reingest_file(d["path"], owner=_owner)),
-            (archive_btn, lambda: archive_file(d["path"], owner=_owner)),
-            (restore_btn, lambda: restore_file(d["path"], owner=_owner)),
-        ]
-        if refetch_btn:
-            actions.append((refetch_btn, lambda: refetch_web_page(d["path"], owner=_owner)))
-        for btn, fn in actions:
-            if btn:
-                try:
-                    info = fn()
-                    st.toast(info["message"], icon="✅")
-                    # 表格数据变了（状态/版本列），必须换新 key 让 data_editor 重建
-                    st.session_state["manage_table_revision"] = \
-                        st.session_state.get("manage_table_revision", 0) + 1
-                    st.rerun()
-                except (ManageError, ApiException, VectorStoreError, OSError) as exc:
-                    _show_management_error(exc)
-
-    # 独立原子表单：仅保存当前文档的类型，绝不连带提交其他档案/权限输入。
-    _type_suffix = f"{d['document_id']}_{d['version']}_{st.session_state.get('manage_table_revision', 0)}"
-    with st.form(key=f"doc_type_form_{_type_suffix}"):
-        new_doc_type = st.text_input(t("common.doc_type"), value=d.get("doc_type") or "",
-                                     max_chars=80, key=f"ed_doc_type_{_type_suffix}",
-                                     help=t("doc_type.help"))
-        save_doc_type = st.form_submit_button(t("doc_type.save"))
-    if save_doc_type:
-        try:
-            info = update_metadata(d["path"], {"doc_type": normalize_doc_type(new_doc_type)})
-            st.session_state["manage_action_notice"] = info["message"]
-            st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun()
-        except (ManageError, ValueError) as exc:
-            st.error(str(exc))
-
-    # 独立原子表单：仅保存当前文档的归属部门（清空=未指定），绝不连带提交其他档案/权限输入。
-    _current_department = str(d.get("department") or "").strip()
-    _dep_edit_choices = document_department_options(_current_department)
-    _department_suffix = f"{d['document_id']}_{d['version']}_{st.session_state.get('manage_table_revision', 0)}"
-    with st.form(key=f"department_form_{_department_suffix}"):
-        new_department = st.selectbox(
-            t("common.department"), _dep_edit_choices,
-            format_func=lambda v: t("department.unspecified") if v == "" else v,
-            index=_dep_edit_choices.index(_current_department),
-            key=f"ed_department_{_department_suffix}",
-            help=t("department.filter.help"))
-        save_department = st.form_submit_button(t("department.save"))
-    if save_department:
-        try:
-            info = update_metadata(d["path"], {"department": new_department})
-            st.session_state["manage_action_notice"] = info["message"]
-            st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun()
-        except (ManageError, ValueError) as exc:
-            st.error(str(exc))
-
-    current_project = d.get("project_id")
-    project_options = [None, *project_catalog]
-    if current_project not in project_options:
-        project_options.append(current_project)
-    with st.form(key=f"project_form_{_department_suffix}"):
-        new_project = st.selectbox(
-            t("common.project"), project_options,
-            format_func=lambda pid: project_label(pid, project_catalog),
-            index=project_options.index(current_project),
-        )
-        save_project = st.form_submit_button(t("project.save"))
-    if save_project:
-        try:
-            info = update_metadata(d["path"], {"project_id": new_project})
-            st.session_state["manage_action_notice"] = info["message"]
-            st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun()
-        except (ManageError, ValueError) as exc:
-            st.error(str(exc))
-
-    # Permission changes are isolated from archive/project/department edits.
-    # The selector stays outside st.form so its real dialog can rerun on search.
-    with st.container(border=True):
-        st.markdown(f"**{t('visibility.edit.title')}**")
-        permission_acl = render_visibility_selector(f"permission_{_department_suffix}", current=d)
-        with st.form(key=f"permission_form_{_department_suffix}"):
-            save_permissions = st.form_submit_button(t("visibility.save"), disabled=permission_acl is None)
-        if save_permissions and permission_acl is not None:
-            try:
-                info = update_metadata(d["path"], {
-                    "allowed_groups": permission_acl["allowed_groups"],
-                    "allowed_users": permission_acl["allowed_users"],
-                })
-                st.session_state["manage_action_notice"] = info["message"]
-                st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-                st.rerun()
-            except (ManageError, ValueError) as exc:
-                st.error(str(exc))
-
-    # 档案编辑（V3.4）：key 绑定当前文档——固定 key 会让切换文档后沿用
-    # 上一个文档的输入值，保存时把 A 的档案写进 B
-    with st.expander(t("manage.edit.title")):
-        _ed_suffix = d["document_id"]
-        new_title = st.text_input(t("manage.edit.title.label"),
-                                  value=d.get("source") or "",
-                                  key=f"ed_title_{_ed_suffix}")
-        new_topic = st.text_input(t("manage.edit.topic"), value=", ".join(d["topic"]),
-                                  key=f"ed_topic_{_ed_suffix}")
-        new_version = st.text_input(t("manage.edit.version"), value=d["version"],
-                                    key=f"ed_ver_{_ed_suffix}")
-        _declared_suffix = f"{_ed_suffix}_{d['version']}_{d.get('version_content_hash', '')}_{st.session_state.get('manage_table_revision', 0)}"
-        declared_version = st.text_input(t("version.col.declared"), value=d.get("document_version") or "",
-                                         key=f"ed_declared_{_declared_suffix}")
-        confirm_version = st.checkbox(t("version.confirm"), key=f"ed_confirm_{_declared_suffix}",
-                                      disabled=d["status"] not in ("active", "archive"))
-        if st.button(t("manage.edit.save"), type="primary"):
-            updates = {"title": new_title,
-                       "topic": [t.strip() for t in new_topic.split(",") if t.strip()]}
-            if new_version != d["version"]:
-                updates["version"] = new_version
-            try:
-                if confirm_version:
-                    if new_version != d["version"]:
-                        raise ManageError(t("version.no_revision_change"))
-                    __import__("src.manage", fromlist=["confirm_document_version"]).confirm_document_version(
-                        d["path"], declared_version, d["version"], d.get("version_content_hash", ""))
-                info = __import__("src.manage", fromlist=["update_metadata"]).update_metadata(d["path"], updates)
-                st.toast(info["message"], icon="✅")
-                st.session_state["manage_table_revision"] = \
-                    st.session_state.get("manage_table_revision", 0) + 1
-                st.rerun()
-            except ManageError as exc:
-                st.error(str(exc))
-
-    payloads = store.chunks_by_document(d["document_id"], filters=_viewer_filters())
-    st.markdown(t("manage.cards.title", n=len(payloads)))
-    for payload in payloads:
-        head = t("manage.card.head", chunk_id=payload.get("chunk_id", "?"),
-                 section=payload.get("section") or "-", page=payload.get("page") or "-")
-        with st.expander(head):
-            # 网页抓取的卡片原文不可信，进 HTML div 前必须转义
-            safe_chunk = html.escape(payload.get("text", ""))
-            st.markdown(f"<div class='chunk-quote'>{safe_chunk}</div>",
-                        unsafe_allow_html=True)
+    # 勾选变化在同一轮内重绘工具栏（计数/按钮显隐），不需要二次 st.rerun
+    _render_toolbar()
 
 
 # ---------------------------------------------------------------- 页面 4：通用设置
