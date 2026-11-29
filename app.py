@@ -262,6 +262,103 @@ def _guard_management_database(render):
     return guarded
 
 
+@st.dialog(t("manage.file_actions.title"), width="medium")
+@_guard_management_database
+def manage_file_actions() -> None:
+    """对当前勾选文件的操作面板（与列表下方的操作区共用同一批执行函数）。"""
+    if not require_perm("manage"):
+        return
+    selected_ids = set(st.session_state.get("manage_selected_documents", []))
+    if not selected_ids:
+        st.info(t("manage.file_actions.none"))
+        return
+    documents = store.list_documents(_viewer_filters())
+    selected_documents: list[dict] = []
+    seen_paths: set[str] = set()
+    for item in documents:
+        if item["document_id"] in selected_ids and item["path"] not in seen_paths:
+            selected_documents.append(item)
+            seen_paths.add(item["path"])
+    if not selected_documents:  # 勾选的文件在列表刷新后已不可见：不执行任何动作
+        st.info(t("manage.file_actions.none"))
+        return
+
+    names = "、".join(str(item["source"]) for item in selected_documents[:6])
+    if len(selected_documents) > 6:
+        names += f" 等 {len(selected_documents)} 个"
+    st.caption(t("manage.file_actions.selected", n=len(selected_documents), names=names))
+
+    def _refresh_table():
+        st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
+        st.session_state.pop("manage_file_actions_request", None)
+        st.rerun()
+
+    if len(selected_documents) > 1:
+        # 多选：仅批量移除，仍经既有确认框二次确认
+        st.info(t("manage.multi_note"))
+        remove_index_col, remove_disk_col = st.columns(2)
+        if remove_index_col.button(
+            t("manage.remove_index"), icon=":material/delete_sweep:", width="stretch",
+            key="manage_actions_remove_index", help=t("manage.remove_index.help"),
+        ):
+            st.session_state["manage_remove_request"] = {
+                "paths": [item["path"] for item in selected_documents],
+                "names": [item["source"] for item in selected_documents],
+                "delete_files": False,
+            }
+            st.session_state.pop("manage_file_actions_request", None)
+            st.rerun()
+        if remove_disk_col.button(
+            t("manage.remove_disk"), icon=":material/delete_forever:", width="stretch",
+            key="manage_actions_remove_disk", help=t("manage.remove_disk.help"),
+        ):
+            st.session_state["manage_remove_request"] = {
+                "paths": [item["path"] for item in selected_documents],
+                "names": [item["source"] for item in selected_documents],
+                "delete_files": True,
+            }
+            st.session_state.pop("manage_file_actions_request", None)
+            st.rerun()
+        if st.button(t("common.cancel"), width="stretch", key="manage_actions_close_multi"):
+            st.session_state.pop("manage_file_actions_request", None)
+            st.rerun()
+        return
+
+    # 单选：与列表下方「文件操作」一致（网页快照额外提供「重新抓取」）
+    d = selected_documents[0]
+    origin = read_snapshot_origin(cfg.knowledge_dir / d["path"])
+    is_archived = d["path"].split("/")[0] == "archive"
+    _owner = str((st.session_state.get("auth_user") or {}).get("username") or "")
+    st.markdown(f"### {'🌐' if origin else '📄'} {html.escape(str(d['source']))}")
+
+    def _run(fn):
+        try:
+            info = fn()
+            st.toast(info["message"], icon="✅")
+            _refresh_table()
+        except (ManageError, ApiException, VectorStoreError, OSError) as exc:
+            _show_management_error(exc)
+
+    btn1, btn2 = st.columns(2)
+    if btn1.button(t("manage.act.reingest"), width="stretch", key="manage_actions_reingest",
+                   help=t("manage.act.reingest.help")):
+        _run(lambda: reingest_file(d["path"], owner=_owner))
+    if origin and btn1.button(t("manage.act.refetch"), width="stretch", key="manage_actions_refetch",
+                             disabled=is_archived, help=t("manage.act.refetch.help")):
+        _run(lambda: refetch_web_page(d["path"], owner=_owner))
+    if is_archived:
+        if btn2.button(t("manage.act.restore"), width="stretch", key="manage_actions_restore",
+                       help=t("manage.act.restore.help")):
+            _run(lambda: restore_file(d["path"], owner=_owner))
+    else:
+        if btn2.button(t("manage.act.archive"), width="stretch", key="manage_actions_archive",
+                       help=t("manage.act.archive.help")):
+            _run(lambda: archive_file(d["path"], owner=_owner))
+    if st.button(t("common.cancel"), width="stretch", key="manage_actions_close"):
+        st.session_state.pop("manage_file_actions_request", None)
+        st.rerun()
+
+
 @st.dialog(t("dialog.remove.title"), width="small")
 @_guard_management_database
 def confirm_manage_remove() -> None:
@@ -3065,10 +3162,26 @@ def page_manage():
         st.session_state[selection_key] = []
         _reset_manage_table()
 
-    list_head, select_col, clear_col = st.columns([5, 1.35, 1.2], vertical_alignment="center")
+    def _open_manage_file_actions():
+        st.session_state["manage_file_actions_request"] = True
+
+    # 「文件操作」高亮主按钮在最左；未勾选任何文件时整个按钮隐藏，勾选后才出现。
+    # 列宽按按钮实际内容分配：主按钮带图标+「文件操作」需 ~130px 才不被截断。
+    list_head, actions_col, select_col, clear_col = st.columns(
+        [4.2, 1.45, 1.5, 1.25], vertical_alignment="center")
     list_head.markdown(f"{t('manage.list_header')}　<span style='color:var(--text-muted);font-size:.78rem'>"
                        f"{t('manage.list_stats', n=len(filtered), m=len(selected_ids))}</span>",
                        unsafe_allow_html=True)
+    if selected_ids:
+        actions_col.button(
+            t("manage.file_actions"),
+            icon=":material/folder_open:",
+            type="primary",
+            width="stretch",
+            key="manage_file_actions",
+            help=t("manage.file_actions.help"),
+            on_click=_open_manage_file_actions,
+        )
     select_col.button(
         t("manage.select_all"),
         width="stretch",
@@ -3150,8 +3263,8 @@ def page_manage():
     edited = table_slot.data_editor(
         rows,
         width="stretch",
-        # 大页保留表格滚动，页面只传输当前页的数据。
-        height=(min(len(rows), 15) + 1) * 35 + 3,
+        # 列表随当前页行数撑满，由页面整体上下滚动；表格内部不再出现独立滚动条。
+        height=(len(rows) + 1) * 35 + 3,
         hide_index=True,
         key=f"manage_document_table_{st.session_state.get('manage_table_revision', 0)}",
         column_config={
@@ -4279,5 +4392,7 @@ elif st.session_state.pop("history_clear_request", None):
     confirm_history_clear()
 elif st.session_state.get("manage_remove_request"):
     confirm_manage_remove()
+elif st.session_state.get("manage_file_actions_request"):
+    manage_file_actions()
 elif st.session_state.get("logout_request"):
     confirm_logout()
