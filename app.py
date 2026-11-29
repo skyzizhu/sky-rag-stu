@@ -3374,145 +3374,149 @@ def page_manage():
         st.session_state[selection_key] = []
         _reset_manage_table()
 
-    def _open_manage_file_actions():
-        # 设置标记（重跑后由顶层调度保持/重开弹框）并立即打开一次。
-        # 标记只由本按钮设置；X 关闭时经 on_dismiss 清除——不会自动弹出。
-        st.session_state["manage_file_actions_request"] = True
-        manage_file_actions()
+    @st.fragment
+    def _render_document_list():
+        # 列表区块（工具栏+分页+表格）标记为独立重跑区：勾选/全选/翻页只重跑本区块，
+        # 页面其余部分（指标卡/筛选/知识总结/侧边栏）不参与——消除整页刷新感。
+        toolbar_slot = st.empty()
+        table_slot = st.empty()
 
-    # 工具栏先占位，表格勾选后在同一轮脚本内重绘（见下方 _render_toolbar 调用）——
-    # 勾选不再触发二次 st.rerun，列表不闪烁。
-    toolbar_slot = st.empty()
+        def _open_manage_file_actions():
+            # 设置标记（重跑后由顶层调度保持/重开弹框）并立即打开一次。
+            # 标记只由本按钮设置；X 关闭时经 on_dismiss 清除——不会自动弹出。
+            st.session_state["manage_file_actions_request"] = True
+            manage_file_actions()
 
-    def _render_toolbar():
-        # 「文件操作」高亮主按钮在最左；未勾选任何文件时整个按钮隐藏，勾选后才出现。
-        # 列宽按按钮实际内容分配：主按钮带图标+「文件操作」需 ~130px 才不被截断。
-        with toolbar_slot.container():
-            list_head, actions_col, select_col, clear_col = st.columns(
-                [4.2, 1.45, 1.5, 1.25], vertical_alignment="center")
-            list_head.markdown(
-                f"{t('manage.list_header')}　<span style='color:var(--text-muted);font-size:.78rem'>"
-                f"{t('manage.list_stats', n=len(filtered), m=len(selected_ids))}</span>",
-                unsafe_allow_html=True)
-            if selected_ids:
-                actions_col.button(
-                    t("manage.file_actions"),
-                    icon=":material/folder_open:",
-                    type="primary",
+        def _render_toolbar():
+            selected = set(st.session_state.get(selection_key, []))
+            # 「文件操作」高亮主按钮在最左；未勾选任何文件时整个按钮隐藏，勾选后才出现。
+            with toolbar_slot.container():
+                list_head, actions_col, select_col, clear_col = st.columns(
+                    [4.2, 1.45, 1.5, 1.25], vertical_alignment="center")
+                list_head.markdown(
+                    f"{t('manage.list_header')}　<span style='color:var(--text-muted);font-size:.78rem'>"
+                    f"{t('manage.list_stats', n=len(filtered), m=len(selected))}</span>",
+                    unsafe_allow_html=True)
+                if selected:
+                    actions_col.button(
+                        t("manage.file_actions"),
+                        icon=":material/folder_open:",
+                        type="primary",
+                        width="stretch",
+                        key="manage_file_actions",
+                        help=t("manage.file_actions.help"),
+                        on_click=_open_manage_file_actions,
+                    )
+                select_col.button(
+                    t("manage.select_all"),
                     width="stretch",
-                    key="manage_file_actions",
-                    help=t("manage.file_actions.help"),
-                    on_click=_open_manage_file_actions,
+                    key="manage_select_all",
+                    disabled=not filtered or len(selected) == len(visible_ids),
+                    on_click=_select_visible_documents,
                 )
-            select_col.button(
-                t("manage.select_all"),
-                width="stretch",
-                key="manage_select_all",
-                disabled=not filtered or len(selected_ids) == len(visible_ids),
-                on_click=_select_visible_documents,
+                clear_col.button(
+                    t("manage.clear_selection"),
+                    width="stretch",
+                    key="manage_clear_selection",
+                    disabled=not selected,
+                    on_click=_clear_visible_documents,
+                )
+
+        def _reset_manage_page():
+            st.session_state["manage_page"] = 1
+
+        def _move_manage_page(delta):
+            st.session_state["manage_page"] += delta
+
+        def _row(d) -> dict:
+            origin = origins.get(d["path"]) or {}
+            file_cell = ("🌐 " if origin else "") + str(d["source"])
+            project = project_catalog.get(d.get("project_id"), {})
+            return {"_id": d["document_id"], t("manage.col.select"): d["document_id"] in selected,
+                    t("manage.col.file"): file_cell, t("manage.col.type"): "web" if origin
+                    else str(d.get("file_type") or "").upper(),
+                    t("common.doc_type"): str(d.get("doc_type") or "").strip() or t("doc_type.unclassified"),
+                    t("common.department"): str(d.get("department") or "").strip() or t("department.unspecified"),
+                    t("common.project"): project_label(d.get("project_id"), project_catalog),
+                    t("common.business_direction"): project.get("direction_name") or "—",
+                    t("manage.col.indexed_at"): str(d.get("indexed_at") or "")[:16],
+                    t("manage.col.path"): d["path"],
+                    "Domain": domain_label(d["domain"]),
+                    "Topic": ", ".join(d["topic"]) or "-",
+                    "Groups": ", ".join(d.get("allowed_groups", []) or []),
+                    "Version": d["version"],
+                    t("version.col.declared"): d.get("document_version") or t("version.empty"),
+                    t("version.col.status"): t("version.state." + d.get("document_version_status", "unavailable")),
+                    t("visibility.level"): _visibility_label(d.get("classification")),
+                    "Status": d["status"], t("manage.col.chunks"): d["chunks"],
+                    t("manage.col.url"): (origin.get("url") or None)}
+
+        # 先占列表位置，分页控件在下方渲染，其值仍可用于本次列表切片。
+        with st.container(key="manage_pagination"):
+            size_col, prev_col, page_col, next_col = st.columns(
+                [2, 1, 1.5, 1], vertical_alignment="bottom"
             )
-            clear_col.button(
-                t("manage.clear_selection"),
-                width="stretch",
-                key="manage_clear_selection",
-                disabled=not selected_ids,
-                on_click=_clear_visible_documents,
-            )
-
-    def _reset_manage_page():
-        st.session_state["manage_page"] = 1
-
-    def _move_manage_page(delta):
-        st.session_state["manage_page"] += delta
-
-    # 先占列表位置，分页控件在下方渲染，其值仍可用于本次列表切片。
-    table_slot = st.empty()
-    with st.container(key="manage_pagination"):
-        size_col, prev_col, page_col, next_col = st.columns(
-            [2, 1, 1.5, 1], vertical_alignment="bottom"
+        page_size = size_col.selectbox(t("manage.page_size"), [20, 50, 100],
+                                        key="manage_page_size", on_change=_reset_manage_page)
+        total_pages = max(1, (len(filtered) + page_size - 1) // page_size)
+        # 删除末页文件后自动回到最后一个有效页码。
+        st.session_state["manage_page"] = min(
+            max(1, st.session_state.get("manage_page", 1)), total_pages
         )
-    page_size = size_col.selectbox(t("manage.page_size"), [20, 50, 100],
-                                    key="manage_page_size", on_change=_reset_manage_page)
-    total_pages = max(1, (len(filtered) + page_size - 1) // page_size)
-    # 删除末页文件后自动回到最后一个有效页码。
-    st.session_state["manage_page"] = min(
-        max(1, st.session_state.get("manage_page", 1)), total_pages
-    )
-    page = st.session_state["manage_page"]
-    prev_col.button(t("manage.prev_page"), key="manage_prev_page", width="stretch",
-                    disabled=page == 1, on_click=_move_manage_page, args=(-1,))
-    page_col.number_input(t("manage.page_number", n=total_pages),
-                          min_value=1, max_value=total_pages, step=1, key="manage_page")
-    next_col.button(t("manage.next_page"), key="manage_next_page", width="stretch",
-                    disabled=page == total_pages, on_click=_move_manage_page, args=(1,))
-    start = (page - 1) * page_size
-    page_documents = filtered[start:start + page_size]
-    page_ids = {d["document_id"] for d in page_documents}
-    st.caption(t("manage.page_stats", start=start + 1, end=start + len(page_documents),
-                 n=len(filtered)))
+        page = st.session_state["manage_page"]
+        prev_col.button(t("manage.prev_page"), key="manage_prev_page", width="stretch",
+                        disabled=page == 1, on_click=_move_manage_page, args=(-1,))
+        page_col.number_input(t("manage.page_number", n=total_pages),
+                              min_value=1, max_value=total_pages, step=1, key="manage_page")
+        next_col.button(t("manage.next_page"), key="manage_next_page", width="stretch",
+                        disabled=page == total_pages, on_click=_move_manage_page, args=(1,))
+        start = (page - 1) * page_size
+        page_documents = filtered[start:start + page_size]
+        page_ids = {d["document_id"] for d in page_documents}
+        st.caption(t("manage.page_stats", start=start + 1, end=start + len(page_documents),
+                     n=len(filtered)))
 
-    # 编辑器按行号记录勾选：换页/筛选/刷新后重建，防止旧行号勾到另一份文件。
-    table_signature = (filter_signature, page, page_size, current_language(),
-                       tuple(d["document_id"] for d in page_documents))
-    if st.session_state.get("manage_table_signature") != table_signature:
-        _reset_manage_table()
-        st.session_state["manage_table_signature"] = table_signature
+        # 编辑器按行号记录勾选：换页/筛选/刷新后重建，防止旧行号勾到另一份文件。
+        table_signature = (filter_signature, page, page_size, current_language(),
+                           tuple(d["document_id"] for d in page_documents))
+        if st.session_state.get("manage_table_signature") != table_signature:
+            _reset_manage_table()
+            st.session_state["manage_table_signature"] = table_signature
 
-    def _row(d) -> dict:
-        origin = origins.get(d["path"]) or {}
-        file_cell = ("🌐 " if origin else "") + str(d["source"])
-        project = project_catalog.get(d.get("project_id"), {})
-        return {"_id": d["document_id"], t("manage.col.select"): d["document_id"] in selected_ids,
-                t("manage.col.file"): file_cell, t("manage.col.type"): "web" if origin
-                else str(d.get("file_type") or "").upper(),
-                t("common.doc_type"): str(d.get("doc_type") or "").strip() or t("doc_type.unclassified"),
-                t("common.department"): str(d.get("department") or "").strip() or t("department.unspecified"),
-                t("common.project"): project_label(d.get("project_id"), project_catalog),
-                t("common.business_direction"): project.get("direction_name") or "—",
-                t("manage.col.indexed_at"): str(d.get("indexed_at") or "")[:16],
-                t("manage.col.path"): d["path"],
-                "Domain": domain_label(d["domain"]),
-                "Topic": ", ".join(d["topic"]) or "-",
-                "Groups": ", ".join(d.get("allowed_groups", []) or []),
-                "Version": d["version"],
-                t("version.col.declared"): d.get("document_version") or t("version.empty"),
-                t("version.col.status"): t("version.state." + d.get("document_version_status", "unavailable")),
-                t("visibility.level"): _visibility_label(d.get("classification")),
-                "Status": d["status"], t("manage.col.chunks"): d["chunks"],
-                t("manage.col.url"): (origin.get("url") or None)}
+        selected = set(st.session_state.get(selection_key, []))
+        rows = [_row(d) for d in page_documents]
+        edited = table_slot.data_editor(
+            rows,
+            width="stretch",
+            # 列表随当前页行数撑满，由页面整体上下滚动；表格内部不再出现独立滚动条。
+            height=(len(rows) + 1) * 35 + 3,
+            hide_index=True,
+            key=f"manage_document_table_{st.session_state.get('manage_table_revision', 0)}",
+            column_config={
+                "_id": None,
+                t("manage.col.select"): st.column_config.CheckboxColumn(t("manage.col.select"),
+                                                                        help=t("manage.col.select.help")),
+                t("manage.col.type"): st.column_config.TextColumn(t("manage.col.type"), width="small"),
+                t("common.doc_type"): st.column_config.TextColumn(t("common.doc_type"), width="medium"),
+                t("common.department"): st.column_config.TextColumn(t("common.department"), width="medium"),
+                t("manage.col.url"): st.column_config.LinkColumn(t("manage.col.url"), width="medium",
+                                                                 help=t("manage.col.url.help")),
+            },
+            disabled=[t("manage.col.file"), t("manage.col.path"), t("manage.col.type"), t("common.doc_type"),
+                      t("common.department"), t("common.project"), t("common.business_direction"), "Domain",
+                      "Topic", "Groups", "Version", t("version.col.declared"),
+                      t("version.col.status"), t("visibility.level"), "Status", t("manage.col.chunks"),
+                      t("manage.col.url")],
+        )
+        records = edited.to_dict("records") if hasattr(edited, "to_dict") else list(edited)
+        updated_ids = (selected - page_ids) | {
+            row["_id"] for row in records if row.get(t("manage.col.select"))
+        }
+        st.session_state[selection_key] = sorted(updated_ids)
+        # 勾选变化在同一轮内重绘工具栏（计数/按钮显隐），不需要二次 st.rerun
+        _render_toolbar()
 
-    rows = [_row(d) for d in page_documents]
-    edited = table_slot.data_editor(
-        rows,
-        width="stretch",
-        # 列表随当前页行数撑满，由页面整体上下滚动；表格内部不再出现独立滚动条。
-        height=(len(rows) + 1) * 35 + 3,
-        hide_index=True,
-        key=f"manage_document_table_{st.session_state.get('manage_table_revision', 0)}",
-        column_config={
-            "_id": None,
-            t("manage.col.select"): st.column_config.CheckboxColumn(t("manage.col.select"),
-                                                                    help=t("manage.col.select.help")),
-            t("manage.col.type"): st.column_config.TextColumn(t("manage.col.type"), width="small"),
-            t("common.doc_type"): st.column_config.TextColumn(t("common.doc_type"), width="medium"),
-            t("common.department"): st.column_config.TextColumn(t("common.department"), width="medium"),
-            t("manage.col.url"): st.column_config.LinkColumn(t("manage.col.url"), width="medium",
-                                                             help=t("manage.col.url.help")),
-        },
-        disabled=[t("manage.col.file"), t("manage.col.path"), t("manage.col.type"), t("common.doc_type"),
-                  t("common.department"), t("common.project"), t("common.business_direction"), "Domain",
-                  "Topic", "Groups", "Version", t("version.col.declared"),
-                  t("version.col.status"), t("visibility.level"), "Status", t("manage.col.chunks"),
-                  t("manage.col.url")],
-    )
-    records = edited.to_dict("records") if hasattr(edited, "to_dict") else list(edited)
-    updated_ids = (selected_ids - page_ids) | {
-        row["_id"] for row in records if row.get(t("manage.col.select"))
-    }
-    st.session_state[selection_key] = sorted(updated_ids)
-    selected_ids = updated_ids
-    # 勾选变化在同一轮内重绘工具栏（计数/按钮显隐），不需要二次 st.rerun
-    _render_toolbar()
+    _render_document_list()
 
 
 # ---------------------------------------------------------------- 页面 4：通用设置
