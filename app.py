@@ -234,6 +234,11 @@ def confirm_logout() -> None:
         st.session_state["messages"] = []
         st.session_state["session_id"] = new_session_id()
         st.session_state["conversation_state"] = {}
+        # 知识管理台的状态随账号走：弹框/确认框请求与勾选一并清除，
+        # 避免同一浏览器会话换账号登录后沿用它人的面板请求或勾选。
+        for manage_key in ("manage_file_actions_request", "manage_remove_request",
+                           "manage_selected_documents", "manage_action_notice"):
+            st.session_state.pop(manage_key, None)
         st.query_params.pop("session", None)
         st.query_params.pop("load", None)
         st.stop()
@@ -375,7 +380,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
                     # 表格数据变了（状态/版本列），必须换新 key 让 data_editor 重建
                     st.session_state["manage_table_revision"] = \
                         st.session_state.get("manage_table_revision", 0) + 1
-                    st.rerun(scope="fragment")
+                    st.rerun()
                 except (ManageError, ApiException, VectorStoreError, OSError) as exc:
                     _show_management_error(exc)
 
@@ -391,7 +396,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
             info = update_metadata(d["path"], {"doc_type": normalize_doc_type(new_doc_type)})
             st.session_state["manage_action_notice"] = info["message"]
             st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun(scope="fragment")
+            st.rerun()
         except (ManageError, ValueError) as exc:
             st.error(str(exc))
 
@@ -412,7 +417,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
             info = update_metadata(d["path"], {"department": new_department})
             st.session_state["manage_action_notice"] = info["message"]
             st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun(scope="fragment")
+            st.rerun()
         except (ManageError, ValueError) as exc:
             st.error(str(exc))
 
@@ -432,7 +437,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
             info = update_metadata(d["path"], {"project_id": new_project})
             st.session_state["manage_action_notice"] = info["message"]
             st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun(scope="fragment")
+            st.rerun()
         except (ManageError, ValueError) as exc:
             st.error(str(exc))
 
@@ -452,7 +457,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
                 })
                 st.session_state["manage_action_notice"] = info["message"]
                 st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-                st.rerun(scope="fragment")
+                st.rerun()
             except (ManageError, ValueError) as exc:
                 st.error(str(exc))
 
@@ -487,7 +492,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
                 st.toast(info["message"], icon="✅")
                 st.session_state["manage_table_revision"] = \
                     st.session_state.get("manage_table_revision", 0) + 1
-                st.rerun(scope="fragment")
+                st.rerun()
             except ManageError as exc:
                 st.error(str(exc))
 
@@ -4380,6 +4385,11 @@ elif st.session_state.pop("history_clear_request", None):
 elif st.session_state.get("manage_remove_request"):
     confirm_manage_remove()
 elif st.session_state.get("manage_file_actions_request"):
-    manage_file_actions()
+    # 勾选被清空时（归档/移除后文件移出筛选范围，或被清空选择）一并撤掉弹框请求，
+    # 否则会重开一个"请先勾选文件"的空面板。
+    if st.session_state.get("manage_selected_documents"):
+        manage_file_actions()
+    else:
+        st.session_state.pop("manage_file_actions_request", None)
 elif st.session_state.get("logout_request"):
     confirm_logout()
