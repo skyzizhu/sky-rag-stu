@@ -375,7 +375,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
                     # 表格数据变了（状态/版本列），必须换新 key 让 data_editor 重建
                     st.session_state["manage_table_revision"] = \
                         st.session_state.get("manage_table_revision", 0) + 1
-                    st.rerun()
+                    st.rerun(scope="fragment")
                 except (ManageError, ApiException, VectorStoreError, OSError) as exc:
                     _show_management_error(exc)
 
@@ -391,7 +391,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
             info = update_metadata(d["path"], {"doc_type": normalize_doc_type(new_doc_type)})
             st.session_state["manage_action_notice"] = info["message"]
             st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun()
+            st.rerun(scope="fragment")
         except (ManageError, ValueError) as exc:
             st.error(str(exc))
 
@@ -412,7 +412,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
             info = update_metadata(d["path"], {"department": new_department})
             st.session_state["manage_action_notice"] = info["message"]
             st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun()
+            st.rerun(scope="fragment")
         except (ManageError, ValueError) as exc:
             st.error(str(exc))
 
@@ -432,7 +432,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
             info = update_metadata(d["path"], {"project_id": new_project})
             st.session_state["manage_action_notice"] = info["message"]
             st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-            st.rerun()
+            st.rerun(scope="fragment")
         except (ManageError, ValueError) as exc:
             st.error(str(exc))
 
@@ -452,7 +452,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
                 })
                 st.session_state["manage_action_notice"] = info["message"]
                 st.session_state["manage_table_revision"] = st.session_state.get("manage_table_revision", 0) + 1
-                st.rerun()
+                st.rerun(scope="fragment")
             except (ManageError, ValueError) as exc:
                 st.error(str(exc))
 
@@ -487,7 +487,7 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
                 st.toast(info["message"], icon="✅")
                 st.session_state["manage_table_revision"] = \
                     st.session_state.get("manage_table_revision", 0) + 1
-                st.rerun()
+                st.rerun(scope="fragment")
             except ManageError as exc:
                 st.error(str(exc))
 
@@ -531,35 +531,33 @@ def manage_file_actions() -> None:
     st.caption(t("manage.file_actions.selected", n=len(selected_documents), names=names))
 
     def _close():
-        st.session_state.pop("manage_file_actions_request", None)
+        # 无持久标记：整页重跑后弹框不会自动重开（X 关闭同理）
         st.rerun()
 
+    def _request_manage_remove(delete_files: bool) -> None:
+        # 打开移除确认框（顶层调度）；本面板随整页重跑自动关闭
+        st.session_state["manage_remove_request"] = {
+            "paths": [item["path"] for item in selected_documents],
+            "names": [item["source"] for item in selected_documents],
+            "delete_files": delete_files,
+        }
+        st.rerun()
+
+    remove_index_col, remove_disk_col = st.columns(2)
+    remove_index_col.button(
+        t("manage.remove_index"), icon=":material/delete_sweep:", width="stretch",
+        key="manage_actions_remove_index", help=t("manage.remove_index.help"),
+        on_click=_request_manage_remove, args=(False,),
+    )
+    remove_disk_col.button(
+        t("manage.remove_disk"), icon=":material/delete_forever:", width="stretch",
+        key="manage_actions_remove_disk", help=t("manage.remove_disk.help"),
+        on_click=_request_manage_remove, args=(True,),
+    )
+
     if len(selected_documents) > 1:
-        # 多选：批量移除（仍经既有确认框二次确认）
+        # 多选：仅提示（批量移除按钮已在面板顶部，仍经既有确认框二次确认）
         st.info(t("manage.multi_note"))
-        remove_index_col, remove_disk_col = st.columns(2)
-        if remove_index_col.button(
-            t("manage.remove_index"), icon=":material/delete_sweep:", width="stretch",
-            key="manage_actions_remove_index", help=t("manage.remove_index.help"),
-        ):
-            st.session_state["manage_remove_request"] = {
-                "paths": [item["path"] for item in selected_documents],
-                "names": [item["source"] for item in selected_documents],
-                "delete_files": False,
-            }
-            _close()
-        if remove_disk_col.button(
-            t("manage.remove_disk"), icon=":material/delete_forever:", width="stretch",
-            key="manage_actions_remove_disk", help=t("manage.remove_disk.help"),
-        ):
-            st.session_state["manage_remove_request"] = {
-                "paths": [item["path"] for item in selected_documents],
-                "names": [item["source"] for item in selected_documents],
-                "delete_files": True,
-            }
-            _close()
-        if st.button(t("common.cancel"), width="stretch", key="manage_actions_close_multi"):
-            _close()
         return
 
     # 单选：完整文件管理（概要/操作按钮/原子表单/权限/档案编辑/知识卡片）。
@@ -3375,7 +3373,9 @@ def page_manage():
         _reset_manage_table()
 
     def _open_manage_file_actions():
-        st.session_state["manage_file_actions_request"] = True
+        # 回调内直接调用弹框函数（同员工选择器模式）。无持久标记——
+        # 弹框只会由本按钮打开，X/取消关闭后不会再自动弹出。
+        manage_file_actions()
 
     # 工具栏先占位，表格勾选后在同一轮脚本内重绘（见下方 _render_toolbar 调用）——
     # 勾选不再触发二次 st.rerun，列表不闪烁。
@@ -4372,7 +4372,5 @@ elif st.session_state.pop("history_clear_request", None):
     confirm_history_clear()
 elif st.session_state.get("manage_remove_request"):
     confirm_manage_remove()
-elif st.session_state.get("manage_file_actions_request"):
-    manage_file_actions()
 elif st.session_state.get("logout_request"):
     confirm_logout()
