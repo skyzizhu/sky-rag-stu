@@ -2567,6 +2567,8 @@ def page_upload():
         uploads = st.file_uploader(t("upload.dropzone"),
                                    type=SUPPORTED_UPLOAD_TYPES, accept_multiple_files=True,
                                    key=f"upload_files_{st.session_state.get('upload_widget_epoch', 0)}")
+        # 选区标志：fragment 用它判断「用户已在准备下一批」时隐藏上一批的成功结果
+        st.session_state["upload_has_selection"] = bool(uploads)
         if uploads:
             st.caption(t("upload.selected", n=len(uploads), kb=f"{sum(u.size for u in uploads) / 1024:.0f}"))
         if st.button(t("upload.start"), disabled=not uploads or upload_acl is None
@@ -2684,6 +2686,7 @@ def page_upload():
             )
         decoded_entries = []
         if directory_batch or native_directory_uploads:
+            st.session_state["dir_has_selection"] = True
             try:
                 if directory_batch:
                     decoded_entries = decode_directory_batch(directory_batch)
@@ -2777,6 +2780,7 @@ def page_upload():
             web_url = st.text_input(t("web.url"), placeholder="https://example.com/article",
                                     key=f"web_url_{st.session_state.get('web_widget_epoch', 0)}",
                                     help=t("web.url.help"))
+            st.session_state["web_has_input"] = bool(web_url.strip())
             with st.container(border=True):
                 _web_codes = [c for c in domain_reg.enabled_codes() if c != "archive"]
                 domain_col, project_col = st.columns(2)
@@ -3005,7 +3009,13 @@ def _ingest_live_panel():
                     + "　|　".join(parts)
                     + f"\n\n<small>{current}</small>", unsafe_allow_html=True)
         return
-    # 已结束：渲染结果与失败原因
+    # 已结束：渲染结果与失败原因。成功结果只在对应输入区没有新选区时显示——
+    # 用户重新选了文件准备下一批时，上一批的结果不再显示（确认面板紧贴按钮不混淆）
+    if job.status == "success":
+        sel_key = {"upload": "upload_has_selection", "directory": "dir_has_selection",
+                   "web": "web_has_input"}.get(job.clear_target)
+        if sel_key and st.session_state.get(sel_key):
+            return
     if job.summary is not None:
         _show_ingest_result(job.summary, include_dir_status=False)
     if job.message:
