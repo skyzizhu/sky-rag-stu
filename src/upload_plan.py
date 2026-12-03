@@ -114,6 +114,15 @@ def plan_uploads(files: list[tuple[str, bytes]], target_dir: str,
             continue
 
         if (knowledge_dir / target).exists() or target in ledger:
+            if target not in ledger:
+                # 磁盘有同名但台账完全无记录：上次「写盘成功、入库失败」留下的落盘文件，
+                # 不是有效知识——覆盖落盘按新文件入库，不打扰确认（V3.9.2 修复：
+                # 此前重传同一文件会被当成同名冲突要求选新版本/副本）。台账有记录
+                # （含「移除知识保留文件」场景的授权残条）仍走确认，保护授权与版本链。
+                decisions.append(UploadDecision(name, target, digest, KIND_NEW,
+                                                NEW_VERSION, [NEW_VERSION]))
+                batch_targets.add(target)
+                continue
             decisions.append(UploadDecision(name, target, digest, KIND_SAME_PATH,
                                             NEW_VERSION, [NEW_VERSION, COPY], [target]))
             batch_targets.add(target)

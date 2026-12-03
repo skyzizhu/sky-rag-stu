@@ -64,6 +64,21 @@ class PlanTests(_KnowledgeDirCase):
         self.assertEqual((d.kind, d.action), (KIND_SAME_PATH, NEW_VERSION))
         self.assertEqual(d.options, [NEW_VERSION, COPY])
 
+    def test_orphan_file_from_failed_ingest_is_overwritten_silently(self):
+        """V3.9.2：上次「写盘成功、入库失败」留下的落盘文件——磁盘同名但台账无记录。
+
+        重传同一文件（内容不同）直接覆盖按新文件入库，不再被当成同名冲突要求
+        选新版本/副本。action 仍是 NEW_VERSION（覆盖原名，NEW 会自动改名）。"""
+        self._existing("learning/general/a.md", note("失败的落盘尸体"))  # 磁盘有、台账无
+        [d] = plan_uploads([("a.md", note("新"))], "learning/general", {}, self.kdir)
+        self.assertEqual((d.kind, d.action), (KIND_NEW, NEW_VERSION))
+        self.assertFalse(d.needs_confirmation)
+        # 台账只有「移除知识保留文件」的授权残条（无指纹）时仍走确认，保护既有授权
+        ledger_stub = {"learning/general/a.md": {"visibility_info": {"value": {"allowed_groups": ["财务部"]}}}}
+        [d] = plan_uploads([("a.md", note("新"))], "learning/general", ledger_stub, self.kdir)
+        self.assertEqual((d.kind, d.action), (KIND_SAME_PATH, NEW_VERSION))
+        self.assertTrue(d.needs_confirmation)
+
     def test_same_name_elsewhere_single_candidate_defaults_to_its_new_version(self):
         ledger = {"work/pm/a.md": self._existing("work/pm/a.md", note("旧"))}
         [d] = plan_uploads([("a.md", note("新"))], "learning/general", ledger, self.kdir)
