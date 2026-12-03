@@ -17,6 +17,13 @@
           border-radius: 8px; font-size: 14px; box-sizing: border-box; }
   button { width: 100%; margin-top: 20px; padding: 10px; border: 0; border-radius: 8px;
            background: #3d5af1; color: #fff; font-size: 15px; cursor: pointer; }
+  .pw-wrap { position: relative; }
+  .pw-wrap input { padding-right: 42px; }
+  .pw-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+               width: 32px; height: 30px; margin: 0; padding: 0; border: 0;
+               border-radius: 6px; background: none; color: #8a93a6;
+               font-size: 15px; line-height: 1; cursor: pointer; }
+  .pw-toggle:hover { background: #eef1f8; }
   .flash { padding: 9px 12px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
   .flash.err { background: #fdeaea; color: #a12622; }
   .flash.msg { background: #e6f7e9; color: #176b32; }
@@ -31,9 +38,15 @@
     <label>账户名（2~32 位字母/数字/下划线/中文）</label>
     <input name="username" autocomplete="username" required>
     <label>密码（至少 6 位）</label>
-    <input name="password" type="password" autocomplete="new-password" required>
+    <div class="pw-wrap">
+      <input name="password" type="password" autocomplete="new-password" required>
+      <button type="button" class="pw-toggle" aria-label="显示密码" title="显示/隐藏密码">👁</button>
+    </div>
     <label>确认密码</label>
-    <input name="password_confirm" type="password" autocomplete="new-password" required>
+    <div class="pw-wrap">
+      <input name="password_confirm" type="password" autocomplete="new-password" required>
+      <button type="button" class="pw-toggle" aria-label="显示密码" title="显示/隐藏密码">👁</button>
+    </div>
     <button type="submit">创建并进入后台</button>
   </form>
   {% else %}
@@ -65,6 +78,16 @@ function showErr(form, text) {
 }
 const initForm = document.getElementById('init-form');
 if (initForm) {
+  // 密码明文切换：点眼睛在 password/text 间切换（初始化时核对输入用）
+  document.querySelectorAll('.pw-toggle').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const input = btn.parentElement.querySelector('input');
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.textContent = show ? '🙈' : '👁';
+      btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
+    });
+  });
   initForm.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const f = initForm;
