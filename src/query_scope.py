@@ -19,17 +19,18 @@ _ACCEPTANCE = (
 )
 _TYPE_FAMILIES = {name: _ACCEPTANCE for name in ("验收资料", "驗收資料", "验收材料", "驗收材料")}
 _QUOTED = r'[「『“《"]([^」』”》"\n]{1,80})[」』”》"]'
-_VALUE = _QUOTED + r"|((?:(?!(?:项目|項目|方向)(?:下|内|內|的)|归属|歸屬|以及|或者)[\w ·.-]){1,80}?)"
-_LEAD = (r"(?:^\s*(?:请|請)?(?:帮我|幫我)?\s*"
+_BUSINESS_SCOPE = r"(?:(?:主(?:要)?)?(?:业务|業務))?(?:领域|領域|方向)"
+_VALUE = _QUOTED + r"|((?:(?!(?:项目|項目|方向|领域|領域)(?:下|内|內|的)|归属|歸屬|以及|或者)[\w ·.-]){1,80}?)"
+_LEAD = (r"(?:^\s*(?:请|請)?(?:帮我|幫我)?\s*(?:(?:我们|我們)(?:公司)?\s*)?"
          r"(?:(?:查找|查询|查詢|查看|查|找|列出|列舉|列举|盘点|盤點|检索|檢索)(?:一下)?\s*)?"
-         r"|(?<=[，、,])\s*|(?<=方向下)|(?<=方向内)|(?<=方向內)|(?<=项目下)|(?<=項目下))")
+         r"|(?<=[，、,])\s*|(?<=(?:方向|领域|領域)[下内內])|(?<=项目下)|(?<=項目下))")
 _SCOPE_FOLLOW = r"的|下|内|內|中|里|裡|有(?:哪些|多少|几|幾)|\s|[，、。！？?!]|$"
 _SCOPE_END = rf"(?={_SCOPE_FOLLOW})"
 _PROJECT_WORD = "|".join(PROJECT_SUFFIXES)
 _PROJECT_END = rf"(?=目前|当前|當前|现在|現在|章程|{_SCOPE_FOLLOW})"
 _PATTERNS = {
     "project": re.compile(_LEAD + rf"(?:{_VALUE})\s*({_PROJECT_WORD})" + _PROJECT_END),
-    "business_direction": re.compile(_LEAD + rf"(?:{_VALUE})\s*(?:主?(?:业务|業務))?方向" + _SCOPE_END),
+    "business_direction": re.compile(_LEAD + rf"(?:{_VALUE})\s*{_BUSINESS_SCOPE}" + _SCOPE_END),
     "department": re.compile(rf"(?:归属(?:于)?|歸屬(?:於)?|所属|所屬|属于|屬於)\s*(?:部门|部門)?"
                              rf"\s*(?:为|為|是|[:：=])?\s*(?:{_VALUE})(?=的|[，、。！？?!]|$)"),
     "doc_type": re.compile(rf"(?:文档类型|文件类型|文件類型|文書タイプ|document type)\s*(?:为|是|為|[:：=])\s*(?:{_VALUE})(?=的|[，、。！？?!]|$)", re.I),
@@ -46,7 +47,7 @@ _EXPLICIT_JOIN = re.compile(r"以及|或(?!许|許|然|有|可|缺)|、|@\s*(?:�
 _DEPARTMENT_END = re.compile(r"(?:部|中心|办公室|辦公室|处|處|室|组|組|科|团队|團隊)(?:的|$)")
 _NEGATED_SCOPE = re.compile(
     r"(?:不|非|并非|並非|不要|排除|除去|剔除)\s*(?:归属|歸屬|所属|所屬|属于|屬於|文档类型|文件類型)"
-    r"|(?:不查|不找|不要|排除|除去|剔除)\s*(?:查|找)?[^的，。；]{1,80}(?:项目|項目|專案|方向)"
+    r"|(?:不查|不找|不要|排除|除去|剔除)\s*(?:查|找)?[^的，。；]{1,80}(?:项目|項目|專案|方向|领域|領域)"
     r"|(?:文档类型|文件类型|文件類型)\s*(?:不为|不為|不是|不等于|不等於)"
 )
 _NON_NAMES = re.compile(
@@ -131,7 +132,7 @@ def unsupported_scope(question: str) -> str:
         parts = _JOIN.split(expression)
         if len(parts) < 2:
             continue
-        for role in (r"项目|項目|專案|专案", r"方向", r"归属|歸屬|所属|所屬",
+        for role in (r"项目|項目|專案|专案", _BUSINESS_SCOPE, r"归属|歸屬|所属|所屬",
                      r"文档类型|文件类型|文件類型"):
             if sum(bool(re.search(role, part)) for part in parts) > 1:
                 return "multiple"
@@ -140,7 +141,7 @@ def unsupported_scope(question: str) -> str:
         if re.search(r"归属|歸屬|所属|所屬", parts[0]) and all(_DEPARTMENT_END.search(part) for part in parts):
             return "multiple"
         if _EXPLICIT_JOIN.search(expression) and (
-            re.search(r"(?:项目|項目|專案|方向)" + _SCOPE_END, parts[-1])
+            re.search(rf"(?:项目|項目|專案|{_BUSINESS_SCOPE})" + _SCOPE_END, parts[-1])
             or re.search(r"(?:归属|歸屬|所属|所屬|文档类型|文件类型|文件類型)[^的]*$", parts[0])
         ):
             return "multiple"
@@ -186,6 +187,23 @@ def extract_scope(question: str, proposed: dict | None = None) -> dict[str, str]
                 ):
                     scope.setdefault(field, value.strip())
     return scope
+
+
+_PROJECT_ROSTER_REQUEST = re.compile(
+    rf"\s*(?:的|下|内|內|中|里|裡)?\s*(?:都\s*)?(?:(?:一共|总共|總共)\s*)?(?:共有|有|共|是|分别|分別)?\s*"
+    rf"(?:(?:哪些|哪[几幾]个|哪[几幾]個|[几幾]个|[几幾]個|多少(?:个|個)?)(?:{_PROJECT_WORD})"
+    rf"|(?:{_PROJECT_WORD})(?:名单|名單|清单|清單|数量|數量|总数|總數|有(?:哪些|多少|[几幾][个個])))"
+    r"\s*[吗嗎呢]?\s*[。!！?？]*\s*"
+)
+
+
+def business_project_roster(question: str) -> str | None:
+    """Recognize a business-area project list or count, excluding file and content questions."""
+    text = re.sub(r"^\s*(?:我们|我們)(?:公司)?\s*", "", unicodedata.normalize("NFKC", question))
+    match = _PATTERNS["business_direction"].match(text)
+    if not match or not _PROJECT_ROSTER_REQUEST.fullmatch(text[match.end():]) or unsupported_scope(text):
+        return None
+    return extract_scope(text).get("business_direction")
 
 
 def selected_project_text(text: str) -> str | None:
@@ -455,7 +473,7 @@ def is_scope_listing(question: str, scope: dict[str, str]) -> bool:
         text = re.sub(re.escape(unicodedata.normalize("NFKC", value)), "", text, flags=re.I)
     return not re.sub(
         r"(?:请|請|帮我|幫我|查找|查询|查詢|查看|查|找|列出|列举|列舉|盘点|盤點|一下|所有|全部|有|"
-        r"哪些|几份|幾份|多少|项目|項目|專案|专案|"
+        r"哪些|几份|幾份|多少|都|项目|項目|專案|专案|"
         r"知识板块|知識板塊|板块|板塊|文件夹|文件夾|目录|目錄|"  # 知识板块（domain）
         r"主业务领域|主要業務領域|业务领域|業務領域|主业务方向|主要業務方向|业务方向|業務方向|领域|領域|方向|"  # 业务领域
         r"归属于?|歸屬於?|所属|所屬|文档类型|文件类型|文件類型|为|為|是|的|下|内|內|中|里|裡|"

@@ -59,6 +59,27 @@ def get_project(project_id: int) -> dict | None:
         return next(iter(_read_projects(conn, project_id)), None)
 
 
+def _resolve_business_direction(conn: sqlite3.Connection, value: str | int) -> sqlite3.Row:
+    matches = conn.execute(
+        'SELECT id, name FROM business_directions WHERE id=?' if isinstance(value, int)
+        else 'SELECT id, name FROM business_directions WHERE name=? OR code=?',
+        (value,) if isinstance(value, int) else (value, value),
+    ).fetchall()
+    if not matches:
+        raise ValueError(f'找不到主业务领域「{value}」，请使用准确的名称、编号或 ID')
+    if len(matches) > 1:
+        raise ValueError(f'主业务领域「{value}」同时匹配多个主档，请使用 ID')
+    return matches[0]
+
+
+def business_direction_projects(name: str) -> tuple[str, list[dict]]:
+    """List project master records for a business area, including projects without files."""
+    with auth_db._connect() as conn:
+        direction = _resolve_business_direction(conn, unicodedata.normalize('NFKC', name).strip())
+        rows = conn.execute('SELECT id, name FROM projects WHERE direction_id=? ORDER BY id', (direction['id'],))
+        return direction['name'], [dict(row) for row in rows]
+
+
 def validate_project_id(project_id: int | None) -> int | None:
     """接受空关联，或校验所选项目确实存在。"""
     if project_id is None:
@@ -113,17 +134,7 @@ def resolve_project_filter(project: str | int | None,
         if business_direction is None:
             return [selected['id']]
 
-        directions = conn.execute(
-            'SELECT id FROM business_directions WHERE id=?' if isinstance(business_direction, int)
-            else 'SELECT id FROM business_directions WHERE name=? OR code=?',
-            (business_direction,) if isinstance(business_direction, int)
-            else (business_direction, business_direction),
-        ).fetchall()
-        if not directions:
-            raise ValueError(f'找不到主业务领域「{business_direction}」，请使用准确的名称、编号或 ID')
-        if len(directions) > 1:
-            raise ValueError(f'主业务领域「{business_direction}」同时匹配多个主档，请使用 ID')
-        direction_id = directions[0]['id']
+        direction_id = _resolve_business_direction(conn, business_direction)['id']
         if selected is not None:
             return [selected['id']] if selected['direction_id'] == direction_id else []
         return [row['id'] for row in conn.execute(

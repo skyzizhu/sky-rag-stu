@@ -543,6 +543,7 @@ def _tool_knowledge_search_impl(
     Args:
         question: 检索问题或关键词。可明确指定项目、业务领域、归属部门和文档类型，
             例如「查低空监管平台项目的验收资料」；只查文件清单时可返回目录元数据。
+            要求统计业务领域下的项目时，返回 project_catalog，包含项目主档数量和名单。
         top_k: 普通正文检索的目标卡片数，范围 1~12。省略时从 5 开始，有明确缺证且卡片预算受限时可自动扩容。
         max_evidence_tokens: 可选，语义检索资料的估算 token 上限，范围 1000~8000。省略时普通检索约 4000，
             项目比较按项目分配，有明确缺证且预算受限时可自动扩容。语义列举和文件清单各有独立的默认预算。
@@ -586,6 +587,8 @@ def _tool_knowledge_search_impl(
             "query": question.strip(),
             "coverage": coverage,
             "coverage_details": {**details, "coverage": coverage},
+            **({"project_catalog": details["project_catalog"], "answer": result.answer}
+               if "project_catalog" in details else {}),
             "evidence_budget": {
                 "top_k": details.get("budget_adjustment", {}).get("effective_top_k", top_k),
                 "max_evidence_tokens": context_budget.get("max_tokens"),
@@ -626,7 +629,7 @@ def _tool_knowledge_search_impl(
                 }
                 for i, item in enumerate(result.retrieved, start=1)
             ],
-            "refused": not result.retrieved,
+            "refused": not result.retrieved and "project_catalog" not in details,
             "reason": (details.get("support_notice") or details.get("scope_notice") or
                        ("资料超过本次证据预算，请提高 max_evidence_tokens 或缩小检索范围。"
                         if not result.retrieved and "max_evidence_tokens" in truncated_by else None)),

@@ -53,12 +53,12 @@ from src.project_comparison import (
     MAX_COMPARISON_PROJECTS, ProjectComparison, parse_project_comparison, project_facts, render_project_comparison,
 )
 from src.project_document_evidence import parse_project_mentions, scan_project_mentions
-from src.projects import list_projects, resolve_project_filter
+from src.projects import business_direction_projects, list_projects, resolve_project_filter
 from src.answer_language import resolve_answer_language
 from src.prompt import build_messages
 from src.query_understanding import understand_query
 from src.query_scope import (
-    conversation_project, extract_scope, inventory_domain_scope, inventory_needs_content,
+    business_project_roster, conversation_project, extract_scope, inventory_domain_scope, inventory_needs_content,
     inventory_question_text, is_scope_listing, name_project_in_followup,
     project_reference, recover_inventory_project, resolve_scope, selected_project_text, unsupported_scope,
 )
@@ -953,6 +953,31 @@ def _remember_answer(key: str, result: QAResult, username: str | None) -> None:
 
 
 # ---------------------------------------------------------------- 问答
+def _business_project_catalog(question, direction, filters):
+    """Project names and counts come from the master records, independent of document access."""
+    meta = {"route": "project_catalog"}
+    try:
+        name, rows = business_direction_projects(direction)
+    except ValueError as exc:
+        answer = str(exc)
+        meta.update(coverage="not_found", scope_issue="unresolved", scope_notice=answer)
+    else:
+        selected = (filters or {}).get("project_id")
+        if selected not in (None, "all"):
+            project_ids = selected if isinstance(selected, (list, tuple)) else [selected]
+            rows = [row for row in rows if row["id"] in project_ids]
+        meta.update(coverage="complete", project_catalog={"business_direction": name,
+                                                           "total": len(rows), "projects": rows})
+        scope_label = "在当前项目筛选范围内，" if selected not in (None, "all") else ""
+        safe_name = re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", name)
+        answer = f"{scope_label}「{safe_name}」业务领域共有 {len(rows)} 个登记项目。"
+        if rows:
+            names = [re.sub(r"([\\`*_{}\[\]<>])", r"\\\1", row["name"]) for row in rows]
+            answer += "\n\n" + "\n".join(f"- {project}" for project in names)
+    result = QAResult(question, answer, [], "", [], filters=effective_filters(filters), evidence_meta=meta)
+    return result, meta
+
+
 def _catalog_evidence(question, filters, cfg, *, file_dates=None):
     """精确目录查询：服务端权限过滤后扫描元数据，不调用向量化/生成模型。"""
     start = time.time()
@@ -1340,6 +1365,9 @@ def query_evidence(
     from src.permissions import scope_filters, classify_visibility
     filters = scope_filters(filters, user_groups, username)
 
+    if direction := business_project_roster(question):
+        return _business_project_catalog(question, direction, filters)
+
     # 知识板块文件夹语义（R6-M09 延伸）：「项目文件夹/学习目录…」= 知识板块范围的口头
     # 说法——注入 domain 过滤让这类问法走零 LLM 目录通道拿完整清单；用户手动
     # 选了知识板块时以手动为准。import 置于函数内与其他 scope 引入一致。
@@ -1359,6 +1387,15 @@ def query_evidence(
     for field in ("updated_at", "indexed_at"):
         if filters and field in filters:
             date_filters[field] = filters[field]
+    explicit_scope = extract_scope(question)
+    if ("business_direction" in explicit_scope and not unsupported_scope(question)
+            and re.search(r"文件|文档|文檔|资料|資料", question)
+            and is_scope_listing(question, explicit_scope) and len(date_filters) <= 1):
+        scoped_filters, issue = resolve_scope(question, explicit_scope, filters)
+        if not issue:
+            result, meta = _catalog_evidence(question, scoped_filters, cfg, file_dates=date_filters or None)
+            meta["metadata_scope"] = explicit_scope
+            return result, meta
     trace: list = []
     result = QAResult(question=question, answer=None, retrieved=[], context="",
                       sources=[], filters=effective_filters(filters), trace=trace)
@@ -2523,6 +2560,11 @@ def answer_stream(
         result.evidence_meta.update(coverage="not_found", scope_issue="index_changed",
                                     scope_notice=result.answer, generation_status="invalidated")
         return True
+
+    if direction := business_project_roster(question):
+        result, _ = _business_project_catalog(question, direction, filters)
+        _invalidate_changed_output(result)
+        return result, iter(())
 
     archive_history = history or []
     prepared = None

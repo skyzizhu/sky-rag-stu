@@ -37,6 +37,52 @@ class QueryScopeTests(IngestHarness):
         return pipeline.query_evidence(question, user_groups=["engineering"], username="alice",
                                        config=self.cfg, use_rerank=False, **kwargs)
 
+    def test_business_area_project_roster_counts_projects_without_files(self):
+        direction = projects.get_project(self.regulatory)["direction_id"]
+        projects.save_project(projects.ProjectFields("低空巡检平台", direction, None, [], "内部备注"))
+        empty = business_directions.create_direction("待启动业务")["name"]
+        identity = (["engineering"], "alice", {})
+        with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=identity), \
+             mock.patch.object(pipeline, "get_llm_client", side_effect=AssertionError("项目统计不应调用模型")), \
+             mock.patch.object(pipeline, "get_retriever", side_effect=AssertionError("项目统计不应走正文检索")):
+            for alias in ("业务领域", "领域", "业务方向", "主业务领域"):
+                question = f"低空经济{alias}下都有几个项目？"
+                web = pipeline.answer_question(question, config=self.cfg, user_groups=identity[0], username="alice")
+                mcp = json.loads(mcp_server._tool_knowledge_search_impl(question))
+                self.assertEqual(web.evidence_meta["route"], "project_catalog")
+                self.assertEqual(mcp["project_catalog"], web.evidence_meta["project_catalog"])
+                self.assertFalse(mcp["refused"])
+                self.assertFalse(mcp["matches"])
+                self.assertEqual(mcp["project_catalog"]["total"], 3)
+                self.assertEqual({row["name"] for row in mcp["project_catalog"]["projects"]},
+                                 {"低空监管平台", "低空预警平台", "低空巡检平台"})
+                self.assertNotIn("内部备注", web.answer)
+            listing = json.loads(mcp_server._tool_knowledge_search_impl("低空经济业务领域下有哪些项目？"))
+            self.assertEqual(listing["project_catalog"]["total"], 3)
+            zero = json.loads(mcp_server._tool_knowledge_search_impl(f"{empty}业务领域下有哪些项目？"))
+            self.assertFalse(zero["refused"])
+            self.assertEqual(zero["project_catalog"]["total"], 0)
+            unknown = json.loads(mcp_server._tool_knowledge_search_impl("不存在业务领域下有哪些项目？"))
+            self.assertTrue(unknown["refused"])
+            self.assertIn("找不到主业务领域", unknown["reason"])
+
+    def test_business_area_and_project_file_questions_use_visible_document_catalog(self):
+        with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})), \
+             mock.patch.object(pipeline, "get_llm_client", side_effect=AssertionError("明确的领域文件清单不应调用模型")), \
+             mock.patch.object(pipeline, "get_retriever", side_effect=AssertionError("文件清单不应走正文检索")):
+            for question, total in (("低空经济业务领域下有哪些资料文件？", 5),
+                                    ("低空经济主业务领域下都有哪些文件？", 5),
+                                    ("低空经济领域下低空监管平台项目下有哪些资料文件？", 4)):
+                with self.subTest(question=question):
+                    web, meta = self.evidence(question)
+                    mcp = json.loads(mcp_server._tool_knowledge_search_impl(question))
+                    self.assertEqual(meta["route"], "catalog")
+                    self.assertEqual(mcp["coverage_details"]["route"], "catalog")
+                    self.assertEqual(meta["matched_documents"], total)
+                    names = {row["source"] for row in mcp["matches"]}
+                    self.assertEqual(names, {row["source"] for row in web.sources})
+                    self.assertNotIn("private.md", names)
+
     def test_web_catalog_intersects_all_four_dimensions_and_acl(self):
         question = "帮我查低空经济方向下低空监管平台项目中归属研发部的验收资料"
         result, meta = self.evidence(question, use_llm=False)
