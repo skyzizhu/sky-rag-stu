@@ -37,3 +37,9 @@ models/
 # ZCode 本地工具目录
 .zcode/
 NUL
+
+# 运营/部署手册及其截图、生成脚本——本地交付物，不入仓库
+企业知识库运营手册.docx
+企业知识库部署安装手册.docx
+~$*.docx
+docs/manual_assets/
