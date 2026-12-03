@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import dataclasses
+import time
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -2564,11 +2565,16 @@ def page_upload():
                                    key=f"upload_files_{st.session_state.get('upload_widget_epoch', 0)}")
         if uploads:
             st.caption(t("upload.selected", n=len(uploads), kb=f"{sum(u.size for u in uploads) / 1024:.0f}"))
-        if st.button(t("upload.start"), disabled=not uploads or upload_acl is None, width="stretch", type="primary"):
-            _start_upload(uploads, upload_domain, upload_groups, default_doc_type=upload_doc_type,
-                          default_department=normalize_department(upload_department) or None,
-                          default_allowed_users=upload_allowed_users,
-                          default_project_id=upload_project)
+        if st.button(t("upload.start"), disabled=not uploads or upload_acl is None
+                     or _ingest_lock_active(), width="stretch", type="primary"):
+            st.session_state["ingest_started_at"] = time.time()
+            try:
+                _start_upload(uploads, upload_domain, upload_groups, default_doc_type=upload_doc_type,
+                              default_department=normalize_department(upload_department) or None,
+                              default_allowed_users=upload_allowed_users,
+                              default_project_id=upload_project)
+            finally:
+                st.session_state.pop("ingest_started_at", None)
         # 入库成功后上传控件已被清空（key 轮换 + 重跑，见 _run_upload）——上一批结果在这里展示
         if st.session_state.get("upload_result"):
             _show_ingest_result(st.session_state["upload_result"])
@@ -2749,16 +2755,21 @@ def page_upload():
                 or dir_acl is None
                 or not roots
                 or st.session_state.get("processed_directory_batch") == directory_key
+                or _ingest_lock_active()
             ),
             width="stretch",
             type="primary",
             key="import_directory",
         ):
-            _do_directory_upload(decoded_entries, dir_domain, batch_id, dir_groups, merge=dir_merge,
-                                 default_doc_type=dir_doc_type,
-                                 default_department=dir_department or None,
-                                 default_allowed_users=dir_allowed_users,
-                                 default_project_id=dir_project)
+            st.session_state["ingest_started_at"] = time.time()
+            try:
+                _do_directory_upload(decoded_entries, dir_domain, batch_id, dir_groups, merge=dir_merge,
+                                     default_doc_type=dir_doc_type,
+                                     default_department=dir_department or None,
+                                     default_allowed_users=dir_allowed_users,
+                                     default_project_id=dir_project)
+            finally:
+                st.session_state.pop("ingest_started_at", None)
         # 入库成功后目录选择器已被清空（key 轮换 + 重跑，见 _do_directory_upload）
         if st.session_state.get("dir_result"):
             _show_ingest_result(st.session_state["dir_result"])
@@ -2793,42 +2804,55 @@ def page_upload():
                 web_groups = web_acl["allowed_groups"] if web_acl else []
                 web_allowed_users = web_acl["allowed_users"] if web_acl else []
 
-            if st.button(t("web.ingest"), disabled=not web_url.strip() or web_acl is None,
+            if st.button(t("web.ingest"), disabled=not web_url.strip() or web_acl is None
+                         or _ingest_lock_active(),
                          width="stretch", type="primary"):
-                from src.manage import ingest_web_page
+                st.session_state["ingest_started_at"] = time.time()
                 try:
-                    with _new_ingest_audit(
-                        "web", [IngestItem("", source_path=source_url_for_log(web_url.strip()))],
-                        web_domain, web_groups, web_allowed_users, web_doc_type, web_department, web_project,
-                    ) as audit:
-                        _validate_upload_visibility(web_groups, web_allowed_users)
-                        with st.status(t("web.status.working"), expanded=True) as status:
-                            st.write(t("web.status.fetch"))
-                            audit.stage = "preflight"
-                            blocked_paths = _upload_blocked_paths(istate.load_state())
-                            audit.stage = "validation"
-                            result = ingest_web_page(
-                                web_url.strip(), domain=web_domain,
-                                on_progress=lambda msg: st.write(tr(msg)),
-                                default_groups=web_groups,
-                                default_doc_type=normalize_doc_type(web_doc_type) or None,
-                                default_department=normalize_department(web_department) or None,
-                                default_allowed_users=web_allowed_users,
-                                blocked_paths=blocked_paths,
-                                default_project_id=web_project,
-                                owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
-                                audit=audit,
-                            )
-                    status.update(label=t("web.status.done"), state="complete", expanded=False)
-                    # 入库完成：转存结果后清空网址输入并重跑——同一网页不会再被顺手二次提交
-                    st.session_state["web_result"] = f"🎉 {result['message']}"
-                    st.session_state["web_widget_epoch"] = st.session_state.get("web_widget_epoch", 0) + 1
-                    st.rerun()
-                except Exception as exc:
-                    st.error(t("web.failed", err=exc))
+                    _run_web_ingest(web_url, web_domain, web_groups, web_allowed_users,
+                                    web_doc_type, web_department, web_project)
+                finally:
+                    st.session_state.pop("ingest_started_at", None)
             # 入库成功后网址框已清空（key 轮换 + 重跑），上一条结果在这里展示
             if st.session_state.get("web_result"):
                 st.success(st.session_state["web_result"])
+
+
+def _run_web_ingest(web_url, web_domain, web_groups, web_allowed_users,
+                    web_doc_type, web_department, web_project) -> None:
+    """添加网页入库：抓取 → 解析 → 入库；成功后转存结果并清空网址输入重跑。"""
+    from src.manage import ingest_web_page
+
+    try:
+        with _new_ingest_audit(
+            "web", [IngestItem("", source_path=source_url_for_log(web_url.strip()))],
+            web_domain, web_groups, web_allowed_users, web_doc_type, web_department, web_project,
+        ) as audit:
+            _validate_upload_visibility(web_groups, web_allowed_users)
+            with st.status(t("web.status.working"), expanded=True) as status:
+                st.write(t("web.status.fetch"))
+                audit.stage = "preflight"
+                blocked_paths = _upload_blocked_paths(istate.load_state())
+                audit.stage = "validation"
+                result = ingest_web_page(
+                    web_url.strip(), domain=web_domain,
+                    on_progress=lambda msg: st.write(tr(msg)),
+                    default_groups=web_groups,
+                    default_doc_type=normalize_doc_type(web_doc_type) or None,
+                    default_department=normalize_department(web_department) or None,
+                    default_allowed_users=web_allowed_users,
+                    blocked_paths=blocked_paths,
+                    default_project_id=web_project,
+                    owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
+                    audit=audit,
+                )
+        status.update(label=t("web.status.done"), state="complete", expanded=False)
+        # 入库完成：转存结果后清空网址输入并重跑——同一网页不会再被顺手二次提交
+        st.session_state["web_result"] = f"🎉 {result['message']}"
+        st.session_state["web_widget_epoch"] = st.session_state.get("web_widget_epoch", 0) + 1
+        st.rerun()
+    except Exception as exc:
+        st.error(t("web.failed", err=exc))
 
 
 def _upload_files(uploads) -> list[tuple[str, bytes]]:
@@ -2903,6 +2927,35 @@ def _action_label(action: str) -> str:
         return t("upload.action.version_of", path=action[len(VERSION_OF):])
     return t({SKIP: "upload.action.skip", NEW_VERSION: "upload.action.new_version",
               NEW: "upload.action.new", COPY: "upload.action.copy"}[action])
+
+
+def _ingest_lock_active() -> bool:
+    """入库进行中守卫：入库期间连点「开始入库」的排队脚本会重复执行入库流程，
+    用会话级时间锁拦住（10 分钟保险期防异常残留卡死）。"""
+    started = st.session_state.get("ingest_started_at")
+    return bool(started) and (time.time() - started) < 600
+
+
+def _ingest_progress_callback(container):
+    """把管道进度回调渲染成「文字节点 + 百分比」两行状态（不用进度条：
+    条形没有总体感，用户要的是能看到全部节点和当前百分比的文字显示）。"""
+    stages = ((t("ingest.stage.parse"), 0.05, 0.65), (t("ingest.stage.chunk"), 0.65, 0.72),
+              (t("ingest.stage.embed"), 0.72, 0.95), (t("ingest.stage.store"), 0.95, 1.01))
+
+    def _show(frac, text):
+        pct = int(round(frac * 100))
+        parts = []
+        for name, lo, hi in stages:
+            if frac >= hi - 1e-9:
+                parts.append(f"{name} ✅")
+            elif frac >= lo:
+                parts.append(f"**{name} {pct}%**")
+            else:
+                parts.append(f"{name} —")
+        container.markdown(
+            f"**{t('ingest.progress.ingesting', pct=pct)}**　" + "　|　".join(parts)
+            + f"\n\n<small>{text}</small>", unsafe_allow_html=True)
+    return _show
 
 
 def _start_upload(uploads, target_dir: str, groups, *, default_doc_type: str | None = None,
@@ -2988,9 +3041,13 @@ def _render_upload_confirmation(uploads, target_dir: str, groups, *,
         st.rerun()
     if confirmed:
         st.session_state.pop("upload_pending", None)
-        _run_upload(files, plan, choices, groups, default_doc_type=default_doc_type,
-                    default_department=default_department, default_project_id=default_project_id,
-                    default_allowed_users=default_allowed_users)
+        st.session_state["ingest_started_at"] = time.time()
+        try:
+            _run_upload(files, plan, choices, groups, default_doc_type=default_doc_type,
+                        default_department=default_department, default_project_id=default_project_id,
+                        default_allowed_users=default_allowed_users)
+        finally:
+            st.session_state.pop("ingest_started_at", None)
 
 
 def _run_upload(files, plan, choices, groups, *, default_doc_type: str | None = None,
@@ -3039,7 +3096,7 @@ def _run_upload(files, plan, choices, groups, *, default_doc_type: str | None = 
             st.info(t("ingest.nothing_changed"))
             return
         audit.stage = "index"
-        _ingest_progress = st.progress(0.0, text=t("ingest.progress.start"))
+        _ingest_status = st.empty()
         try:
             # skip_unchanged：内容没变的不重跑整条流水线（「重新入库」按钮仍是强制重跑入口）
             summary = ingest_files(paths=to_ingest, skip_unchanged=True, default_groups=groups,
@@ -3048,13 +3105,14 @@ def _run_upload(files, plan, choices, groups, *, default_doc_type: str | None = 
                                     default_project_id=default_project_id,
                                     default_allowed_users=default_allowed_users,
                                     owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
-                                    progress=lambda frac, text: _ingest_progress.progress(frac, text=text))
+                                    progress=_ingest_progress_callback(_ingest_status))
         except (LLMError, VectorStoreError, EmbeddingError) as exc:
             st.error(str(exc))
             return
         except Exception as exc:
             st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
             return
+        _ingest_status.empty()
         audit.finish(summary)
         # 入库完成：结果转存后清空上传控件并重跑——已入库的文件不再留在选区，
         # 避免「看着还在、再点一次又开始入库」的歧义（失败路径不清空，可原样重试）
@@ -3157,7 +3215,7 @@ def _do_directory_upload(entries, dir_domain, batch_id, groups=None, merge: bool
         st.info(t("dir.copied", n=len(saved), domain=domain_dir.relative_to(cfg.knowledge_dir).as_posix(),
                   roots="、".join(copied_roots), docs=len(ingest_paths)))
         audit.stage = "index"
-        _ingest_progress = st.progress(0.0, text=t("ingest.progress.start"))
+        _ingest_status = st.empty()
         try:
             summary = ingest_files(paths=ingest_paths, skip_unchanged=True, default_groups=groups,
                                    default_doc_type=default_doc_type, doc_type_paths=doc_type_paths,
@@ -3165,13 +3223,14 @@ def _do_directory_upload(entries, dir_domain, batch_id, groups=None, merge: bool
                                    default_project_id=default_project_id,
                                    default_allowed_users=default_allowed_users,
                                    owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
-                                   progress=lambda frac, text: _ingest_progress.progress(frac, text=text))
+                                   progress=_ingest_progress_callback(_ingest_status))
         except (LLMError, VectorStoreError, EmbeddingError) as exc:
             st.error(str(exc))
             return
         except Exception as exc:
             st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
             return
+        _ingest_status.empty()
         audit.finish(summary)
         st.session_state["processed_directory_batch"] = f"{batch_id}@{dir_domain}:{default_project_id}"
         # 入库完成：结果转存后清空目录选择器并重跑（同文件上传——防再次提交的歧义）
