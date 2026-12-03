@@ -168,6 +168,12 @@ class IngestHarness(unittest.TestCase):
             reg_patcher = mock.patch.object(target, "REGISTRY_PATH", value)
             reg_patcher.start()
             self.addCleanup(reg_patcher.stop)
+        # 夹具注册表显式登记夹具数据使用的板块：测试不再隐式跟随内置默认（BUILTIN_CODES）
+        # 漂移——默认集再调整（如移除 life/work）也不影响夹具行为。archive/reference
+        # 是保留板块，由 domains 层自动兜底，无需登记。
+        value.write_text(json.dumps({"domains": [
+            {"code": "work"}, {"code": "learning"}, {"code": "projects"},
+        ]}), encoding="utf-8")
         epoch_patcher = mock.patch.object(index_epoch, "EPOCH_PATH", root / "index_epoch")
         epoch_patcher.start()
         self.addCleanup(epoch_patcher.stop)
