@@ -1216,10 +1216,36 @@ def api_logs_ingest(request: Request, page: int = Query(1, ge=1), page_size: int
                                    outcome=outcome, since=since, before=before)
     root = get_config().knowledge_dir.resolve()
     reveal_available = _can_reveal_ingest_path(request)
+    # 当前状态：ingest_logs 只记入库那一刻的结果，文件之后可能被移除或归档。
+    # 按入库台账只读判定，让列表与实际知识库对齐（不改变任何写入逻辑）。
+    from src import index_state as istate
+
+    try:
+        ledger = istate.load_state()
+    except (OSError, ValueError):
+        ledger = {}
+    archived_when = set()
+    for rel, entry in ledger.items():
+        if rel.startswith("archive/"):
+            archived_when.add(rel[len("archive/"):])
+            origin = (entry or {}).get("archive_origin") or {}
+            if isinstance(origin, dict) and origin.get("path"):
+                archived_when.add(str(origin["path"]))
     for log in result["logs"]:
         target = _resolve_ingest_path(root, log["path"])
         log["absolute_path"] = str(target) if target is not None else ""
         log["can_reveal"] = reveal_available and target is not None and target.is_file()
+        rel = str(log.get("path") or "")
+        status = ""
+        if log.get("outcome") == "ingested" and rel:
+            entry = ledger.get(rel) or {}
+            if entry.get("hash"):
+                status = "in_library"
+            elif rel in archived_when:
+                status = "archived"
+            else:
+                status = "removed"
+        log["current_status"] = status
     result["reveal_available"] = reveal_available
     result["department_labels"] = {
         department["permission_key"]: department["name"] for department in auth_db.list_departments()

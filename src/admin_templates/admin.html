@@ -1839,6 +1839,13 @@ function ingestOutcome(row) {
   const tone = row.outcome === 'ingested' ? 'on' : row.outcome === 'failed' ? 'off' : 'neutral';
   return `<span class="tag ${tone}">${esc(ingestOutcomes[row.outcome])}</span>`;
 }
+/* 当前状态：入库记录之后的实际归属——在库 / 已归档 / 已删除（后端按台账判定） */
+const ingestCurrent = { in_library: ['在库', 'on'], archived: ['已归档', 'neutral'], removed: ['已删除', 'off'] };
+function ingestCurrentState(row) {
+  const info = ingestCurrent[row.current_status];
+  if (!info) return '<span class="muted">—</span>';
+  return `<span class="tag ${info[1]}">${info[0]}</span>`;
+}
 function ingestProject(attributes) {
   return attributes.project_name || (attributes.project_id ? `#${attributes.project_id}` : '');
 }
@@ -1983,6 +1990,7 @@ async function renderIngestLog() {
     <td class="wrap">${ingestAccess(l.attributes, 2)}</td>
     <td>${ingestOutcome(l)}
       <br><span class="muted">${esc(ingestReasons[l.reason] || '')}</span></td>
+    <td>${ingestCurrentState(l)}</td>
       <td><button type="button" class="mini secondary" onclick="showIngestDetail(${l.id})">查看</button>
         <button type="button" class="mini secondary" onclick="showIngestAccess(${l.id})">权限</button></td>
   </tr>`).join('');
@@ -2005,8 +2013,9 @@ async function renderIngestLog() {
     </div>
     ${!d.reveal_available && d.logs.some(l => l.absolute_path) ? '<p class="muted">在知识库所在电脑通过 localhost 打开管理后台，即可定位文件。</p>' : ''}
     <div style="overflow-x:auto"><table><tr><th>开始时间</th><th>员工</th><th>文件与路径</th><th>业务领域</th>
-      <th>项目</th><th>归属部门</th><th title="本次入库记录中的实际可见范围">检索权限</th><th>结果</th><th>详情</th></tr>
-      ${rows || '<tr><td colspan="9" class="empty">暂无符合条件的入库日志</td></tr>'}
+      <th>项目</th><th>归属部门</th><th title="本次入库记录中的实际可见范围">检索权限</th><th>结果</th>
+      <th title="文件现在是否还在知识库中（入库后被移除或归档会在这里变化）">当前状态</th><th>详情</th></tr>
+      ${rows || '<tr><td colspan="10" class="empty">暂无符合条件的入库日志</td></tr>'}
     </table></div>
     <div class="toolbar" style="margin-top:12px">
       <button class="mini secondary" ${d.page <= 1 ? 'disabled' : ''} onclick="ingestFilterChange('page', ingestFilter.page - 1)">上一页</button>
