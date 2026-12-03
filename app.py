@@ -3039,21 +3039,22 @@ def _run_upload(files, plan, choices, groups, *, default_doc_type: str | None = 
             st.info(t("ingest.nothing_changed"))
             return
         audit.stage = "index"
-        with st.spinner(t("ingest.spinner")):
-            try:
-                # skip_unchanged：内容没变的不重跑整条流水线（「重新入库」按钮仍是强制重跑入口）
-                summary = ingest_files(paths=to_ingest, skip_unchanged=True, default_groups=groups,
-                                        default_doc_type=default_doc_type,
-                                        default_department=default_department,
-                                        default_project_id=default_project_id,
-                                        default_allowed_users=default_allowed_users,
-                                        owner=str((st.session_state.get("auth_user") or {}).get("username") or ""))
-            except (LLMError, VectorStoreError, EmbeddingError) as exc:
-                st.error(str(exc))
-                return
-            except Exception as exc:
-                st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
-                return
+        _ingest_progress = st.progress(0.0, text=t("ingest.progress.start"))
+        try:
+            # skip_unchanged：内容没变的不重跑整条流水线（「重新入库」按钮仍是强制重跑入口）
+            summary = ingest_files(paths=to_ingest, skip_unchanged=True, default_groups=groups,
+                                    default_doc_type=default_doc_type,
+                                    default_department=default_department,
+                                    default_project_id=default_project_id,
+                                    default_allowed_users=default_allowed_users,
+                                    owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
+                                    progress=lambda frac, text: _ingest_progress.progress(frac, text=text))
+        except (LLMError, VectorStoreError, EmbeddingError) as exc:
+            st.error(str(exc))
+            return
+        except Exception as exc:
+            st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
+            return
         audit.finish(summary)
         # 入库完成：结果转存后清空上传控件并重跑——已入库的文件不再留在选区，
         # 避免「看着还在、再点一次又开始入库」的歧义（失败路径不清空，可原样重试）
@@ -3156,20 +3157,21 @@ def _do_directory_upload(entries, dir_domain, batch_id, groups=None, merge: bool
         st.info(t("dir.copied", n=len(saved), domain=domain_dir.relative_to(cfg.knowledge_dir).as_posix(),
                   roots="、".join(copied_roots), docs=len(ingest_paths)))
         audit.stage = "index"
-        with st.spinner(t("ingest.spinner")):
-            try:
-                summary = ingest_files(paths=ingest_paths, skip_unchanged=True, default_groups=groups,
-                                       default_doc_type=default_doc_type, doc_type_paths=doc_type_paths,
-                                       default_department=default_department,
-                                       default_project_id=default_project_id,
-                                       default_allowed_users=default_allowed_users,
-                                       owner=str((st.session_state.get("auth_user") or {}).get("username") or ""))
-            except (LLMError, VectorStoreError, EmbeddingError) as exc:
-                st.error(str(exc))
-                return
-            except Exception as exc:
-                st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
-                return
+        _ingest_progress = st.progress(0.0, text=t("ingest.progress.start"))
+        try:
+            summary = ingest_files(paths=ingest_paths, skip_unchanged=True, default_groups=groups,
+                                   default_doc_type=default_doc_type, doc_type_paths=doc_type_paths,
+                                   default_department=default_department,
+                                   default_project_id=default_project_id,
+                                   default_allowed_users=default_allowed_users,
+                                   owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
+                                   progress=lambda frac, text: _ingest_progress.progress(frac, text=text))
+        except (LLMError, VectorStoreError, EmbeddingError) as exc:
+            st.error(str(exc))
+            return
+        except Exception as exc:
+            st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
+            return
         audit.finish(summary)
         st.session_state["processed_directory_batch"] = f"{batch_id}@{dir_domain}:{default_project_id}"
         # 入库完成：结果转存后清空目录选择器并重跑（同文件上传——防再次提交的歧义）
