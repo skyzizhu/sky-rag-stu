@@ -2518,9 +2518,7 @@ def page_chat():
 def page_upload():
     require_perm('upload')
     st.markdown(f'<div class="section-title">{t("upload.title")}</div>', unsafe_allow_html=True)
-    # 后台入库任务的实时状态（2 秒自刷新 fragment）：三种入库入口共用，
-    # 入库跑在后台线程，这里的进度展示/重绘影响不到入库本身
-    _ingest_live_panel()
+    # 后台入库任务的实时状态显示在各入库入口按钮下方（见 _ingest_live_panel 调用位置）
     # 归组文案不再放顶部 caption——由下方脚本在上传框内原地改写组件默认的
     # 平铺格式小字（types_grouped 同时供上传框改写与 type= 顺序使用）
     types_grouped = " · ".join(
@@ -2573,10 +2571,14 @@ def page_upload():
             st.caption(t("upload.selected", n=len(uploads), kb=f"{sum(u.size for u in uploads) / 1024:.0f}"))
         if st.button(t("upload.start"), disabled=not uploads or upload_acl is None
                      or _ingest_busy(), width="stretch", type="primary"):
+            # 文件字节已进入任务队列，立即清空选区（轮换控件 key）——
+            # 已入库的内容不再挂在上传框里，避免再次提交的歧义
+            st.session_state["upload_widget_epoch"] = st.session_state.get("upload_widget_epoch", 0) + 1
             _handle_start_upload(uploads, upload_domain, upload_groups, default_doc_type=upload_doc_type,
                                  default_department=normalize_department(upload_department) or None,
                                  default_allowed_users=upload_allowed_users,
                                  default_project_id=upload_project)
+        _ingest_live_panel()
         _render_upload_confirmation(uploads, upload_domain, upload_groups,
                                     default_doc_type=upload_doc_type,
                                     default_department=normalize_department(upload_department) or None,
@@ -2761,15 +2763,17 @@ def page_upload():
             type="primary",
             key="import_directory",
         ):
+            # 目录内容已进入任务队列，立即清空选区
+            st.session_state["directory_widget_epoch"] = st.session_state.get("directory_widget_epoch", 0) + 1
             try:
                 _launch_directory_job(decoded_entries, dir_domain, batch_id, dir_groups, merge=dir_merge,
                                       default_doc_type=dir_doc_type,
                                       default_department=dir_department or None,
                                       default_allowed_users=dir_allowed_users,
                                       default_project_id=dir_project)
-                st.rerun()
             except RuntimeError:
                 st.warning(t("upload.ingest.running"))
+        _ingest_live_panel()
 
     # ---------- 🌐 添加网页 Tab ----------
     if _has_web:
@@ -2805,12 +2809,14 @@ def page_upload():
             if st.button(t("web.ingest"), disabled=not web_url.strip() or web_acl is None
                          or _ingest_busy(),
                          width="stretch", type="primary"):
+                # 网址已进入任务队列，立即清空输入框
+                st.session_state["web_widget_epoch"] = st.session_state.get("web_widget_epoch", 0) + 1
                 try:
                     _launch_web_job(web_url, web_domain, web_groups, web_allowed_users,
                                     web_doc_type, web_department, web_project)
-                    st.rerun()
                 except RuntimeError:
                     st.warning(t("upload.ingest.running"))
+            _ingest_live_panel()
 
 
 def _launch_web_job(web_url, web_domain, web_groups, web_allowed_users,
@@ -2993,8 +2999,7 @@ def _ingest_live_panel():
         pct = int(round(frac * 100))
         parts = []
         for key, label in (("parse", t("ingest.stage.parse")), ("chunk", t("ingest.stage.chunk")),
-                           ("embed", t("ingest.stage.embed")), ("store", t("ingest.stage.store")),
-                           ("fetch", t("ingest.stage.fetch"))):
+                           ("embed", t("ingest.stage.embed")), ("store", t("ingest.stage.store"))):
             lo, hi = _STAGE_FRACS[key]
             if job.phase == key:
                 detail = f" {job.done}/{job.total}" if job.total else ""
@@ -3003,19 +3008,17 @@ def _ingest_live_panel():
                 parts.append(f"{label} ✅")
             else:
                 parts.append(f"{label} —")
+        if job.clear_target == "web":
+            fetch_pct = str(pct) if job.phase == "fetch" else "—"
+            parts.append(f"{t('ingest.stage.fetch')} {fetch_pct}")
         who = t("ingest.job.other_session") if job.username != _session_username() else ""
         current = html.escape(job.current or job.label)
         st.markdown(f"**{t('ingest.progress.ingesting', pct=pct)}**{who}　"
                     + "　|　".join(parts)
-                    + f"\n\n<small>{current}</small>", unsafe_allow_html=True)
+                    + "\n\n<small>" + current + "</small>", unsafe_allow_html=True)
         return
-    # 已结束：渲染结果与失败原因。成功结果只在对应输入区没有新选区时显示——
-    # 用户重新选了文件准备下一批时，上一批的结果不再显示（确认面板紧贴按钮不混淆）
-    if job.status == "success":
-        sel_key = {"upload": "upload_has_selection", "directory": "dir_has_selection",
-                   "web": "web_has_input"}.get(job.clear_target)
-        if sel_key and st.session_state.get(sel_key):
-            return
+    # 已结束：渲染结果与失败原因。旧任务的结果会一直显示到下一次入库启动
+    # （新任务启动后 fragment 自动切换为新任务的进度），不影响新一批操作
     if job.summary is not None:
         _show_ingest_result(job.summary, include_dir_status=False)
     if job.message:
@@ -3024,14 +3027,6 @@ def _ingest_live_panel():
         st.error(job.error)
     for note in job.notes:
         st.caption(note)
-    # 成功后清空对应输入区（轮换控件 key，随后的整页重绘生效）；失败保留选区便于重试
-    if job.status == "success" and not job.selection_cleared and job.clear_target:
-        job.selection_cleared = True
-        epoch_key = {"upload": "upload_widget_epoch", "directory": "directory_widget_epoch",
-                     "web": "web_widget_epoch"}.get(job.clear_target)
-        if epoch_key:
-            st.session_state[epoch_key] = st.session_state.get(epoch_key, 0) + 1
-        st.rerun()
 
 
 def _handle_start_upload(uploads, target_dir: str, groups, *, default_doc_type: str | None = None,
