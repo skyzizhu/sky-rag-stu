@@ -41,7 +41,8 @@ class IngestAuditTests(IngestHarness):
         }
         self.env = load_functions(
             ["_new_ingest_audit", "_plan_frontend_upload", "_validate_upload_visibility", "_clean_directory_name",
-             "_run_upload", "_do_directory_upload", "_uploader_username"],
+             "_launch_upload_job", "_launch_directory_job", "_uploader_username", "_session_username",
+             "_friendly_file_error", "_friendly_ingest_error"],
             dict(st=self.st, cfg=self.cfg, projects=projects, Path=Path, re=re, t=lambda key, **kwargs: key,
                  auth_client=SimpleNamespace(browser_context=lambda: self.browser_context),
                  IngestAudit=IngestAudit, IngestItem=IngestItem, normalize_doc_type=normalize_doc_type,
@@ -50,15 +51,30 @@ class IngestAuditTests(IngestHarness):
                  plan_uploads=plan_uploads, ApiException=ApiException, _show_management_error=mock.Mock(),
                  write_directory_import=write_directory_import, ingest_files=pipeline.ingest_files,
                  _show_ingest_result=mock.Mock(), SUPPORTED_EXTENSIONS={".md"},
-                 LLMError=RuntimeError, VectorStoreError=LookupError, EmbeddingError=ArithmeticError),
+                 LLMError=RuntimeError, VectorStoreError=LookupError, EmbeddingError=ArithmeticError,
+                 _session_username=lambda: self.st.session_state["auth_user"]["username"],
+                 _friendly_file_error=lambda text: str(text),
+                 # V3.9.2 入库改为后台任务：测试里同步执行 work(job)，保持断言确定性
+                 ingest_jobs=SimpleNamespace(
+                     start=lambda label, username, clear_target, work: self._run_sync_job(work),
+                     update=lambda job, **kw: None)),
         )
+
+    @staticmethod
+    def _run_sync_job(work):
+        """同步跑一遍入库 work()：launch 是异步的，测试需要在断言前完成入库。"""
+        from types import SimpleNamespace as NS
+        job = NS(id="test-job", username="li", status="running", phase="", done=0, total=0,
+                 current="", message="", error="", summary=None, notes=[], clear_target="")
+        work(job)
+        return job
 
     def upload(self, files, **kwargs):
         plan = self.env["_plan_frontend_upload"](
             files, "learning", ["all"], [], kwargs.get("default_doc_type"),
             kwargs.get("default_department"), kwargs.get("default_project_id"))
         with contextlib.redirect_stdout(io.StringIO()):
-            self.env["_run_upload"](files, plan, {}, ["all"], **kwargs)
+            self.env["_launch_upload_job"](files, plan, {}, ["all"], **kwargs)
 
     def logs(self, **kwargs):
         return list_logs(page=1, page_size=20, **kwargs)["logs"]
@@ -139,7 +155,7 @@ class IngestAuditTests(IngestHarness):
 
         with mock.patch.object(pipeline, "parse_file", side_effect=parse_or_fail), \
              contextlib.redirect_stdout(io.StringIO()):
-            self.env["_do_directory_upload"]([
+            self.env["_launch_directory_job"]([
                 (("team", "a.md"), b"# Supported\n\nIndexed text"),
                 (("other", "broken.md"), b"bad data"),
                 (("team", "extra.bin"), b"binary"),

@@ -34,7 +34,7 @@ class EmbeddingClient:
         self._session = requests.Session()
 
     # ---------- 底层请求 ----------
-    def _request(self, method: str, path: str, json_body: dict | None = None, timeout: int = 300) -> dict:
+    def _request(self, method: str, path: str, json_body: dict | None = None, timeout: int = 600) -> dict:
         url = f"{self.cfg.ollama_url.rstrip('/')}{path}"
         try:
             resp = self._session.request(method, url, json=json_body, timeout=timeout)

@@ -40,6 +40,7 @@ from src.app_settings import (
 )  # noqa: E402
 from src import auth_client  # noqa: E402  # V3.7 登录/注册/偏好（FastAPI 认证服务 8700）
 from src import auth_db, projects  # noqa: E402
+from src import ingest_jobs  # noqa: E402  # V3.9.2 前台入库后台任务登记
 from src.permissions import scope_filters, visible_groups, write_group_options  # noqa: E402
 from src.answer_format import format_answer_markdown  # noqa: E402
 from src.config import get_config  # noqa: E402
@@ -2517,6 +2518,9 @@ def page_chat():
 def page_upload():
     require_perm('upload')
     st.markdown(f'<div class="section-title">{t("upload.title")}</div>', unsafe_allow_html=True)
+    # 后台入库任务的实时状态（2 秒自刷新 fragment）：三种入库入口共用，
+    # 入库跑在后台线程，这里的进度展示/重绘影响不到入库本身
+    _ingest_live_panel()
     # 归组文案不再放顶部 caption——由下方脚本在上传框内原地改写组件默认的
     # 平铺格式小字（types_grouped 同时供上传框改写与 type= 顺序使用）
     types_grouped = " · ".join(
@@ -2566,18 +2570,11 @@ def page_upload():
         if uploads:
             st.caption(t("upload.selected", n=len(uploads), kb=f"{sum(u.size for u in uploads) / 1024:.0f}"))
         if st.button(t("upload.start"), disabled=not uploads or upload_acl is None
-                     or _ingest_lock_active(), width="stretch", type="primary"):
-            st.session_state["ingest_started_at"] = time.time()
-            try:
-                _start_upload(uploads, upload_domain, upload_groups, default_doc_type=upload_doc_type,
-                              default_department=normalize_department(upload_department) or None,
-                              default_allowed_users=upload_allowed_users,
-                              default_project_id=upload_project)
-            finally:
-                st.session_state.pop("ingest_started_at", None)
-        # 入库成功后上传控件已被清空（key 轮换 + 重跑，见 _run_upload）——上一批结果在这里展示
-        if st.session_state.get("upload_result"):
-            _show_ingest_result(st.session_state["upload_result"])
+                     or _ingest_busy(), width="stretch", type="primary"):
+            _handle_start_upload(uploads, upload_domain, upload_groups, default_doc_type=upload_doc_type,
+                                 default_department=normalize_department(upload_department) or None,
+                                 default_allowed_users=upload_allowed_users,
+                                 default_project_id=upload_project)
         _render_upload_confirmation(uploads, upload_domain, upload_groups,
                                     default_doc_type=upload_doc_type,
                                     default_department=normalize_department(upload_department) or None,
@@ -2755,24 +2752,21 @@ def page_upload():
                 or dir_acl is None
                 or not roots
                 or st.session_state.get("processed_directory_batch") == directory_key
-                or _ingest_lock_active()
+                or _ingest_busy()
             ),
             width="stretch",
             type="primary",
             key="import_directory",
         ):
-            st.session_state["ingest_started_at"] = time.time()
             try:
-                _do_directory_upload(decoded_entries, dir_domain, batch_id, dir_groups, merge=dir_merge,
-                                     default_doc_type=dir_doc_type,
-                                     default_department=dir_department or None,
-                                     default_allowed_users=dir_allowed_users,
-                                     default_project_id=dir_project)
-            finally:
-                st.session_state.pop("ingest_started_at", None)
-        # 入库成功后目录选择器已被清空（key 轮换 + 重跑，见 _do_directory_upload）
-        if st.session_state.get("dir_result"):
-            _show_ingest_result(st.session_state["dir_result"])
+                _launch_directory_job(decoded_entries, dir_domain, batch_id, dir_groups, merge=dir_merge,
+                                      default_doc_type=dir_doc_type,
+                                      default_department=dir_department or None,
+                                      default_allowed_users=dir_allowed_users,
+                                      default_project_id=dir_project)
+                st.rerun()
+            except RuntimeError:
+                st.warning(t("upload.ingest.running"))
 
     # ---------- 🌐 添加网页 Tab ----------
     if _has_web:
@@ -2805,54 +2799,61 @@ def page_upload():
                 web_allowed_users = web_acl["allowed_users"] if web_acl else []
 
             if st.button(t("web.ingest"), disabled=not web_url.strip() or web_acl is None
-                         or _ingest_lock_active(),
+                         or _ingest_busy(),
                          width="stretch", type="primary"):
-                st.session_state["ingest_started_at"] = time.time()
                 try:
-                    _run_web_ingest(web_url, web_domain, web_groups, web_allowed_users,
+                    _launch_web_job(web_url, web_domain, web_groups, web_allowed_users,
                                     web_doc_type, web_department, web_project)
-                finally:
-                    st.session_state.pop("ingest_started_at", None)
-            # 入库成功后网址框已清空（key 轮换 + 重跑），上一条结果在这里展示
-            if st.session_state.get("web_result"):
-                st.success(st.session_state["web_result"])
+                    st.rerun()
+                except RuntimeError:
+                    st.warning(t("upload.ingest.running"))
 
 
-def _run_web_ingest(web_url, web_domain, web_groups, web_allowed_users,
+def _launch_web_job(web_url, web_domain, web_groups, web_allowed_users,
                     web_doc_type, web_department, web_project) -> None:
-    """添加网页入库：抓取 → 解析 → 入库；成功后转存结果并清空网址输入重跑。"""
+    """添加网页入库：后台线程抓取 → 解析 → 入库，页面只读任务状态。"""
     from src.manage import ingest_web_page
 
-    try:
-        with _new_ingest_audit(
-            "web", [IngestItem("", source_path=source_url_for_log(web_url.strip()))],
-            web_domain, web_groups, web_allowed_users, web_doc_type, web_department, web_project,
-        ) as audit:
-            _validate_upload_visibility(web_groups, web_allowed_users)
-            with st.status(t("web.status.working"), expanded=True) as status:
-                st.write(t("web.status.fetch"))
-                audit.stage = "preflight"
+    audit = _new_ingest_audit(
+        "web", [IngestItem("", source_path=source_url_for_log(web_url.strip()))],
+        web_domain, web_groups, web_allowed_users, web_doc_type, web_department, web_project)
+    label = source_url_for_log(web_url.strip())[:80]
+    username = _session_username()
+    fetch_text = t("web.status.fetch")                    # work 线程里不能调 t()
+    failed_template = t("web.failed", err="{err}")
+
+    def work(job) -> None:
+        try:
+            with audit:
+                _validate_upload_visibility(web_groups, web_allowed_users)
+                audit.stage = "fetch"
+                ingest_jobs.update(job, phase="fetch", done=0, total=0, current=fetch_text)
                 blocked_paths = _upload_blocked_paths(istate.load_state())
                 audit.stage = "validation"
                 result = ingest_web_page(
                     web_url.strip(), domain=web_domain,
-                    on_progress=lambda msg: st.write(tr(msg)),
+                    on_progress=lambda msg: ingest_jobs.update(
+                        job, current=f"{fetch_text}：{msg}"),
                     default_groups=web_groups,
                     default_doc_type=normalize_doc_type(web_doc_type) or None,
                     default_department=normalize_department(web_department) or None,
                     default_allowed_users=web_allowed_users,
                     blocked_paths=blocked_paths,
                     default_project_id=web_project,
-                    owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
+                    owner=username,
                     audit=audit,
                 )
-        status.update(label=t("web.status.done"), state="complete", expanded=False)
-        # 入库完成：转存结果后清空网址输入并重跑——同一网页不会再被顺手二次提交
-        st.session_state["web_result"] = f"🎉 {result['message']}"
-        st.session_state["web_widget_epoch"] = st.session_state.get("web_widget_epoch", 0) + 1
-        st.rerun()
-    except Exception as exc:
-        st.error(t("web.failed", err=exc))
+        except Exception as exc:
+            job.status, job.error = "failed", failed_template.format(err=exc)
+            return
+        job.status, job.message = "success", f"🎉 {result['message']}"
+
+    try:
+        job = ingest_jobs.start(label, username, "web", work)
+    except RuntimeError:
+        st.warning(t("upload.ingest.running"))
+        return
+    st.session_state["my_ingest_job_id"] = job.id
 
 
 def _upload_files(uploads) -> list[tuple[str, bytes]]:
@@ -2929,39 +2930,104 @@ def _action_label(action: str) -> str:
               NEW: "upload.action.new", COPY: "upload.action.copy"}[action])
 
 
-def _ingest_lock_active() -> bool:
-    """入库进行中守卫：入库期间连点「开始入库」的排队脚本会重复执行入库流程，
-    用会话级时间锁拦住（10 分钟保险期防异常残留卡死）。"""
-    started = st.session_state.get("ingest_started_at")
-    return bool(started) and (time.time() - started) < 600
+def _ingest_busy() -> bool:
+    """是否有入库任务在跑或排队（全局，含其他会话发起的）。"""
+    return ingest_jobs.current() is not None
 
 
-def _ingest_progress_callback(container):
-    """把管道进度回调渲染成「文字节点 + 百分比」两行状态（不用进度条：
-    条形没有总体感，用户要的是能看到全部节点和当前百分比的文字显示）。"""
-    stages = ((t("ingest.stage.parse"), 0.05, 0.65), (t("ingest.stage.chunk"), 0.65, 0.72),
-              (t("ingest.stage.embed"), 0.72, 0.95), (t("ingest.stage.store"), 0.95, 1.01))
+# 阶段 → 文字进度百分比区间（向量化占大头：CPU 上长卡可达十几秒/张）
+_STAGE_FRACS = {"parse": (0.05, 0.35), "chunk": (0.38, 0.40),
+                "embed": (0.42, 0.92), "store": (0.97, 0.99), "fetch": (0.10, 0.60)}
 
-    def _show(frac, text):
+
+def _job_fraction(job) -> float:
+    lo, hi = _STAGE_FRACS.get(job.phase, (0.02, 0.02))
+    if hi <= lo:
+        return hi
+    ratio = min(max(job.done / max(job.total, 1), 0.0), 1.0)
+    return lo + (hi - lo) * ratio
+
+
+def _friendly_file_error(text: str) -> str:
+    """把入库失败的文件明细转成人话：隐去服务器路径与异常类名。"""
+    text = str(text)
+    prefix = cfg.knowledge_dir.as_posix()
+    if prefix and prefix in text:
+        text = text.replace(prefix + "/", "").replace(prefix, "知识目录")
+    if "PackageNotFoundError" in text:
+        stem = text.split("（", 1)[0]
+        text = (f"{stem}（不是有效的 Word/PPT 文件：可能已损坏、被加密，"
+                "或只是扩展名叫 docx/pptx）")
+    return text
+
+
+def _friendly_ingest_error(exc: Exception, files_saved: bool, files_kept_text: str = "") -> str:
+    """整批失败的人话原因；EmbeddingError/VectorStoreError/LLMError 自带可读文案。
+    files_kept_text 由调用方在主线程预取（work 线程里不能调 t()，会回退默认语言）。"""
+    if isinstance(exc, (EmbeddingError, VectorStoreError, LLMError)):
+        base = str(exc) or type(exc).__name__
+    else:
+        base = f"{type(exc).__name__}: {exc}"[:200]
+    if files_saved and files_kept_text:
+        base += "　" + files_kept_text
+    return base
+
+
+def _session_username() -> str:
+    return str((st.session_state.get("auth_user") or {}).get("username") or "")
+
+
+@st.fragment(run_every="2s")
+def _ingest_live_panel():
+    """入库任务实时状态（每 2 秒自刷新）：文字节点 + 百分比 + 当前文件；
+    入库跑在后台线程，这里怎么重绘都影响不到它。"""
+    job = ingest_jobs.current() or ingest_jobs.get(st.session_state.get("my_ingest_job_id"))
+    if job is None:
+        return
+    if job.status == "running":
+        frac = _job_fraction(job)
         pct = int(round(frac * 100))
         parts = []
-        for name, lo, hi in stages:
-            if frac >= hi - 1e-9:
-                parts.append(f"{name} ✅")
-            elif frac >= lo:
-                parts.append(f"**{name} {pct}%**")
+        for key, label in (("parse", t("ingest.stage.parse")), ("chunk", t("ingest.stage.chunk")),
+                           ("embed", t("ingest.stage.embed")), ("store", t("ingest.stage.store")),
+                           ("fetch", t("ingest.stage.fetch"))):
+            lo, hi = _STAGE_FRACS[key]
+            if job.phase == key:
+                detail = f" {job.done}/{job.total}" if job.total else ""
+                parts.append(f"**{label}{detail} {pct}%**")
+            elif frac >= hi - 1e-9:
+                parts.append(f"{label} ✅")
             else:
-                parts.append(f"{name} —")
-        container.markdown(
-            f"**{t('ingest.progress.ingesting', pct=pct)}**　" + "　|　".join(parts)
-            + f"\n\n<small>{text}</small>", unsafe_allow_html=True)
-    return _show
+                parts.append(f"{label} —")
+        who = t("ingest.job.other_session") if job.username != _session_username() else ""
+        current = html.escape(job.current or job.label)
+        st.markdown(f"**{t('ingest.progress.ingesting', pct=pct)}**{who}　"
+                    + "　|　".join(parts)
+                    + f"\n\n<small>{current}</small>", unsafe_allow_html=True)
+        return
+    # 已结束：渲染结果与失败原因
+    if job.summary is not None:
+        _show_ingest_result(job.summary, include_dir_status=False)
+    if job.message:
+        st.success(job.message)
+    if job.error:
+        st.error(job.error)
+    for note in job.notes:
+        st.caption(note)
+    # 成功后清空对应输入区（轮换控件 key，随后的整页重绘生效）；失败保留选区便于重试
+    if job.status == "success" and not job.selection_cleared and job.clear_target:
+        job.selection_cleared = True
+        epoch_key = {"upload": "upload_widget_epoch", "directory": "directory_widget_epoch",
+                     "web": "web_widget_epoch"}.get(job.clear_target)
+        if epoch_key:
+            st.session_state[epoch_key] = st.session_state.get(epoch_key, 0) + 1
+        st.rerun()
 
 
-def _start_upload(uploads, target_dir: str, groups, *, default_doc_type: str | None = None,
-                  default_department: str | None = None, default_project_id: int | None = None,
-                  default_allowed_users: list[str] | None = None) -> None:
-    """V3.8 上传入口：先做冲突预检。全是新文件 → 直接入库（与以前一样不多一步）；
+def _handle_start_upload(uploads, target_dir: str, groups, *, default_doc_type: str | None = None,
+                         default_department: str | None = None, default_project_id: int | None = None,
+                         default_allowed_users: list[str] | None = None) -> None:
+    """V3.8 上传入口（主线程）：先做冲突预检。全是新文件 → 启动后台入库任务；
     有重复 / 同名冲突 → 进确认面板，由用户逐个确认（默认值按已定规则预选好）。"""
     files = _upload_files(uploads)
     if not files:
@@ -2981,10 +3047,102 @@ def _start_upload(uploads, target_dir: str, groups, *, default_doc_type: str | N
         return
     if any(d.needs_confirmation for d in plan):
         st.session_state["upload_pending"] = signature
-    else:
-        _run_upload(files, plan, {}, groups, default_doc_type=default_doc_type,
-                    default_department=default_department, default_project_id=default_project_id,
-                    default_allowed_users=default_allowed_users)
+        return
+    _launch_upload_job(files, plan, {}, groups, default_doc_type=default_doc_type,
+                       default_department=default_department, default_project_id=default_project_id,
+                       default_allowed_users=default_allowed_users)
+    st.rerun()
+
+
+def _launch_upload_job(files, plan, choices, groups, *, default_doc_type: str | None = None,
+                       default_department: str | None = None, default_project_id: int | None = None,
+                       default_allowed_users: list[str] | None = None) -> None:
+    """把写盘 + 向量化放进后台线程执行；主线程立刻返回，页面只读任务状态。
+    在主线程构造好一切（文件字节 / 审计对象 / 归属设置），线程内零 st.* 调用。"""
+    items = [IngestItem(name, source_path=name, path=decision.target, bytes=len(data))
+             for decision, (name, data) in zip(plan, files)]
+    domain = items[0].path.split("/", 1)[0] if items else ""
+    audit = _new_ingest_audit("file", items, domain, groups, default_allowed_users,
+                              default_doc_type, default_department, default_project_id)
+    label = "、".join(name for name, _ in files)[:80]
+    username = _session_username()
+    knowledge_dir = cfg.knowledge_dir
+    nothing_text = t("ingest.nothing_changed")          # work 线程里不能调 t()
+    files_kept_text = t("ingest.job.files_kept")
+    # preflight（读会话/权限的查询）必须在主线程算好；work 线程里禁止任何 st.session_state 访问
+    from src.project_directories import other_project_paths  # 局部导入：与 work 内用法同一处管理
+
+    ledger = istate.load_state()
+    blocked_paths = _upload_blocked_paths(ledger) | other_project_paths(ledger, default_project_id)
+
+    def work(job) -> None:
+        with audit:
+            try:
+                doc_type = normalize_doc_type("" if default_doc_type is None else default_doc_type) or None
+                department = normalize_department("" if default_department is None else default_department) or None
+                _validate_upload_visibility(groups, default_allowed_users)
+                if default_project_id is not None:
+                    projects.validate_project_id(default_project_id)
+            except ValueError as exc:
+                job.status, job.error = "failed", str(exc)
+                return
+            try:
+                from contextlib import nullcontext
+                from src.project_directories import upload_directory
+
+                audit.stage = "preflight"
+                audit.stage = "save"
+                destination = nullcontext()
+                if plan:
+                    destination = upload_directory(
+                        knowledge_dir, domain, default_project_id,
+                        expected=(knowledge_dir / plan[0].target).parent,
+                        username=username)
+                with destination:
+                    to_ingest, skipped = execute_uploads(
+                        plan, files, knowledge_dir, choices,
+                        blocked_paths=blocked_paths,
+                        on_saved=audit.saved, on_skipped=audit.skip)
+            except (OSError, ValueError) as exc:
+                audit.stage = f"save: {type(exc).__name__}"
+                job.status, job.error = "failed", str(exc)
+                return
+            if not to_ingest:
+                job.status, job.message = "success", nothing_text
+                return
+            audit.stage = "index"
+            try:
+                summary = ingest_files(
+                    paths=to_ingest, skip_unchanged=True, default_groups=groups,
+                    default_doc_type=doc_type, default_department=department,
+                    default_project_id=default_project_id,
+                    default_allowed_users=default_allowed_users, owner=username,
+                    progress=lambda stage, done, total, cur: ingest_jobs.update(
+                        job, phase=stage, done=done, total=total, current=cur))
+            except (LLMError, VectorStoreError, EmbeddingError) as exc:
+                audit.stage = f"index: {type(exc).__name__}"
+                job.status, job.error = "failed", _friendly_ingest_error(exc, files_saved=True,
+                                                                          files_kept_text=files_kept_text)
+                return
+            except Exception as exc:
+                audit.stage = f"index: {type(exc).__name__}"
+                job.status, job.error = "failed", _friendly_ingest_error(exc, files_saved=True,
+                                                                          files_kept_text=files_kept_text)
+                return
+            audit.finish(summary)
+            job.summary = summary
+            job.status = "success" if (summary.ok_files or summary.skipped_files) else "failed"
+            if job.status == "failed":
+                job.error = "；".join(_friendly_file_error(f) for f in summary.failed_files[:3])
+            elif summary.failed_files:
+                job.notes = [_friendly_file_error(f) for f in summary.failed_files]
+
+    try:
+        job = ingest_jobs.start(label, username, "upload", work)
+    except RuntimeError:
+        st.warning(t("upload.ingest.running"))
+        return
+    st.session_state["my_ingest_job_id"] = job.id
 
 
 def _render_upload_confirmation(uploads, target_dir: str, groups, *,
@@ -3041,92 +3199,21 @@ def _render_upload_confirmation(uploads, target_dir: str, groups, *,
         st.rerun()
     if confirmed:
         st.session_state.pop("upload_pending", None)
-        st.session_state["ingest_started_at"] = time.time()
         try:
-            _run_upload(files, plan, choices, groups, default_doc_type=default_doc_type,
-                        default_department=default_department, default_project_id=default_project_id,
-                        default_allowed_users=default_allowed_users)
-        finally:
-            st.session_state.pop("ingest_started_at", None)
+            _launch_upload_job(files, plan, choices, groups, default_doc_type=default_doc_type,
+                               default_department=default_department, default_project_id=default_project_id,
+                               default_allowed_users=default_allowed_users)
+            st.rerun()
+        except RuntimeError:
+            st.warning(t("upload.ingest.running"))
 
 
-def _run_upload(files, plan, choices, groups, *, default_doc_type: str | None = None,
-                default_department: str | None = None, default_project_id: int | None = None,
-                default_allowed_users: list[str] | None = None) -> None:
-    items = [IngestItem(name, source_path=name, path=decision.target, bytes=len(data))
-             for decision, (name, data) in zip(plan, files)]
-    domain = items[0].path.split("/", 1)[0] if items else ""
-    with _new_ingest_audit("file", items, domain, groups, default_allowed_users,
-                           default_doc_type, default_department, default_project_id) as audit:
-        try:
-            _validate_upload_visibility(groups, default_allowed_users)
-            default_doc_type = normalize_doc_type("" if default_doc_type is None else default_doc_type) or None
-            if default_department is not None:
-                default_department = normalize_department(default_department) or None
-            if default_project_id is not None:
-                projects.validate_project_id(default_project_id)
-        except ValueError as exc:
-            st.error(str(exc))
-            return
-        try:
-            from contextlib import nullcontext
-            from src.project_directories import other_project_paths, upload_directory
-
-            audit.stage = "preflight"
-            ledger = istate.load_state()
-            blocked_paths = _upload_blocked_paths(ledger) | other_project_paths(ledger, default_project_id)
-            audit.stage = "save"
-            destination = nullcontext()
-            if plan:
-                destination = upload_directory(
-                    cfg.knowledge_dir, domain, default_project_id,
-                    expected=(cfg.knowledge_dir / plan[0].target).parent,
-                    username=_uploader_username())
-            with destination:
-                to_ingest, skipped = execute_uploads(
-                    plan, files, cfg.knowledge_dir, choices,
-                    blocked_paths=blocked_paths,
-                    on_saved=audit.saved, on_skipped=audit.skip)
-        except (OSError, ValueError) as exc:
-            st.error(str(exc))
-            return
-        if skipped:
-            st.info(t("upload.skipped_dup", n=len(skipped), files="、".join(d.name for d in skipped)))
-        if not to_ingest:
-            st.info(t("ingest.nothing_changed"))
-            return
-        audit.stage = "index"
-        _ingest_status = st.empty()
-        try:
-            # skip_unchanged：内容没变的不重跑整条流水线（「重新入库」按钮仍是强制重跑入口）
-            summary = ingest_files(paths=to_ingest, skip_unchanged=True, default_groups=groups,
-                                    default_doc_type=default_doc_type,
-                                    default_department=default_department,
-                                    default_project_id=default_project_id,
-                                    default_allowed_users=default_allowed_users,
-                                    owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
-                                    progress=_ingest_progress_callback(_ingest_status))
-        except (LLMError, VectorStoreError, EmbeddingError) as exc:
-            st.error(str(exc))
-            return
-        except Exception as exc:
-            st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
-            return
-        _ingest_status.empty()
-        audit.finish(summary)
-        # 入库完成：结果转存后清空上传控件并重跑——已入库的文件不再留在选区，
-        # 避免「看着还在、再点一次又开始入库」的歧义（失败路径不清空，可原样重试）
-        st.session_state["upload_result"] = summary
-        st.session_state["upload_widget_epoch"] = st.session_state.get("upload_widget_epoch", 0) + 1
-        st.rerun()
-
-
-def _do_directory_upload(entries, dir_domain, batch_id, groups=None, merge: bool = True, *,
-                         default_doc_type: str | None = None,
-                         default_department: str | None = None,
-                         default_project_id: int | None = None,
-                         default_allowed_users: list[str] | None = None):
-    """把浏览器选中的目录写入知识板块目录，然后增量入库。
+def _launch_directory_job(entries, dir_domain, batch_id, groups=None, merge: bool = True, *,
+                          default_doc_type: str | None = None,
+                          default_department: str | None = None,
+                          default_project_id: int | None = None,
+                          default_allowed_users: list[str] | None = None) -> None:
+    """目录导入：后台线程写盘 + 增量入库，页面只读任务状态。
 
     V3.8：同名目录已存在时默认合并（merge=True）——没变的跳过、改了的升版本、
     新增的入库，源目录里已删除的文件保留；merge=False 为另存副本目录（原行为）。
@@ -3136,110 +3223,136 @@ def _do_directory_upload(entries, dir_domain, batch_id, groups=None, merge: bool
     entries = [(parts, content) for parts, content in entries if not is_generated_info_content(parts[-1], content)]
     items = [IngestItem(parts[-1], source_path="/".join(parts), bytes=len(content))
              for parts, content in entries]
-    with _new_ingest_audit("directory", items, dir_domain, groups, default_allowed_users,
-                           default_doc_type, default_department, default_project_id,
-                           directory_mode="merge" if merge else "copy") as audit:
-        try:
-            _validate_upload_visibility(groups, default_allowed_users)
-            default_doc_type = normalize_doc_type("" if default_doc_type is None else default_doc_type) or None
-            if default_department is not None:
-                default_department = normalize_department(default_department) or None
-            if default_project_id is not None:
-                projects.validate_project_id(default_project_id)
-        except ValueError as exc:
-            st.error(str(exc))
-            return
-        grouped: dict[str, list[tuple[tuple[str, ...], bytes]]] = {}
-        original_indices: dict[str, list[int]] = {}
-        try:
-            # 报告 G5 / 决策6：不支持的文件默认不复制（此前会写入知识目录、管理台
-            # 却不显示，留下"孤儿文件"）；审计按原始索引记 unsupported_type。
-            from src.upload_plan import split_supported_entries
+    audit = _new_ingest_audit("directory", items, dir_domain, groups, default_allowed_users,
+                              default_doc_type, default_department, default_project_id,
+                              directory_mode="merge" if merge else "copy")
+    username = _session_username()
+    knowledge_dir = cfg.knowledge_dir
+    no_docs_text = t("dir.no_docs")                     # work 线程里不能调 t()
+    copied_none_text = t("dir.copied_none", types=", ".join(sorted(SUPPORTED_EXTENSIONS)))
+    files_kept_text = t("ingest.job.files_kept")
+    # preflight（读会话/权限的查询）必须在主线程算好；work 线程里禁止任何 st.session_state 访问
+    from src.project_directories import other_project_paths
 
-            entries, unsupported_indices = split_supported_entries(entries)
-            for index in unsupported_indices:
-                audit.skip(index, "unsupported_type")
-            for index, (parts, content) in enumerate(entries):
-                root = _clean_directory_name(parts[0])
-                grouped.setdefault(root, []).append((parts[1:], content))
-                # 保留用户选择的原始根目录；不要使用知识板块、清理后的名称或副本目录名。
-                original_indices.setdefault(root, []).append(index)
-        except ValueError as exc:
-            st.error(str(exc))
-            return
+    ledger = istate.load_state()
+    blocked_paths = _upload_blocked_paths(ledger) | other_project_paths(ledger, default_project_id)
 
-        order = [index for root in grouped for index in original_indices[root]]
-        try:
-            from src.project_directories import (
-                INFO_NAME, managed_directory_names, other_project_paths, upload_directory, without_storage_directory,
-            )
+    def work(job) -> None:
+        with audit:
+            try:
+                _validate_upload_visibility(groups, default_allowed_users)
+                doc_type = normalize_doc_type("" if default_doc_type is None else default_doc_type) or None
+                department = normalize_department("" if default_department is None else default_department) or None
+                if default_project_id is not None:
+                    projects.validate_project_id(default_project_id)
+            except ValueError as exc:
+                job.status, job.error = "failed", str(exc)
+                return
+            grouped: dict[str, list[tuple[tuple[str, ...], bytes]]] = {}
+            original_indices: dict[str, list[int]] = {}
+            try:
+                # 报告 G5 / 决策6：不支持的文件默认不复制（此前会写入知识目录、管理台
+                # 却不显示，留下"孤儿文件"）；审计按原始索引记 unsupported_type。
+                from src.upload_plan import split_supported_entries
 
-            audit.stage = "preflight"
-            ledger = istate.load_state()
-            blocked_paths = _upload_blocked_paths(ledger) | other_project_paths(ledger, default_project_id)
-            if any(root.casefold() == INFO_NAME for root in grouped):
-                raise ValueError(f"{INFO_NAME} 是入库目录的保留说明文件")
-            audit.stage = "save"
-            registered = managed_directory_names()
-            legacy_paths = {
-                Path(rel) for rel, entry in ledger.items()
-                if entry.get("project_id") == default_project_id and without_storage_directory(rel, registered) == rel
-            }
-            with upload_directory(cfg.knowledge_dir, dir_domain, default_project_id,
-                                  username=_uploader_username()) as domain_dir:
-                saved, copied_roots = write_directory_import(
-                    grouped, domain_dir, merge=merge, blocked_paths=blocked_paths,
-                    knowledge_dir=cfg.knowledge_dir, legacy_paths=legacy_paths,
-                    on_saved=lambda index, path: audit.saved(order[index], path))
-        except (OSError, ValueError) as exc:
-            st.error(str(exc))
-            return
-        # writer 按 grouped 的根目录/文件顺序返回实际路径（含另存副本的改名）。
-        # 浏览器批次可交错多个根目录，因此先按相同分组顺序展开原始路径再配对。
-        doc_type_paths = {str(path.resolve()): items[index].source_path for path, index in zip(saved, order)}
+                supported, unsupported_indices = split_supported_entries(entries)
+                for index in unsupported_indices:
+                    audit.skip(index, "unsupported_type")
+                for index, (parts, content) in enumerate(supported):
+                    root = _clean_directory_name(parts[0])
+                    grouped.setdefault(root, []).append((parts[1:], content))
+                    # 保留用户选择的原始根目录；不要使用知识板块、清理后的名称或副本目录名。
+                    original_indices.setdefault(root, []).append(index)
+            except ValueError as exc:
+                job.status, job.error = "failed", str(exc)
+                return
 
-        if not saved:
-            st.warning(t("dir.no_docs"))
-            return
+            order = [index for root in grouped for index in original_indices[root]]
+            domain_dir = None
+            try:
+                from src.project_directories import (
+                    INFO_NAME, managed_directory_names, upload_directory, without_storage_directory,
+                )
 
-        ingest_paths = []
-        for path, index in zip(saved, order):
-            if path.suffix.lower() in SUPPORTED_EXTENSIONS:
-                ingest_paths.append(path)
-            else:
-                audit.skip(index, "unsupported_type")
-        if not ingest_paths:
-            st.warning(t("dir.copied_none", types=", ".join(sorted(SUPPORTED_EXTENSIONS))))
-            return
+                audit.stage = "preflight"
+                if any(root.casefold() == INFO_NAME for root in grouped):
+                    raise ValueError(f"{INFO_NAME} 是入库目录的保留说明文件")
+                audit.stage = "save"
+                registered = managed_directory_names()
+                legacy_paths = {
+                    Path(rel) for rel, entry in ledger.items()
+                    if entry.get("project_id") == default_project_id and without_storage_directory(rel, registered) == rel
+                }
+                with upload_directory(knowledge_dir, dir_domain, default_project_id,
+                                      username=username) as domain_dir:
+                    saved, copied_roots = write_directory_import(
+                        grouped, domain_dir, merge=merge, blocked_paths=blocked_paths,
+                        knowledge_dir=knowledge_dir, legacy_paths=legacy_paths,
+                        on_saved=lambda index, path: audit.saved(order[index], path))
+            except (OSError, ValueError) as exc:
+                audit.stage = f"save: {type(exc).__name__}"
+                job.status, job.error = "failed", str(exc)
+                return
+            # writer 按 grouped 的根目录/文件顺序返回实际路径（含另存副本的改名）。
+            # 浏览器批次可交错多个根目录，因此先按相同分组顺序展开原始路径再配对。
+            doc_type_paths = {str(path.resolve()): items[index].source_path for path, index in zip(saved, order)}
 
-        st.info(t("dir.copied", n=len(saved), domain=domain_dir.relative_to(cfg.knowledge_dir).as_posix(),
-                  roots="、".join(copied_roots), docs=len(ingest_paths)))
-        audit.stage = "index"
-        _ingest_status = st.empty()
-        try:
-            summary = ingest_files(paths=ingest_paths, skip_unchanged=True, default_groups=groups,
-                                   default_doc_type=default_doc_type, doc_type_paths=doc_type_paths,
-                                   default_department=default_department,
-                                   default_project_id=default_project_id,
-                                   default_allowed_users=default_allowed_users,
-                                   owner=str((st.session_state.get("auth_user") or {}).get("username") or ""),
-                                   progress=_ingest_progress_callback(_ingest_status))
-        except (LLMError, VectorStoreError, EmbeddingError) as exc:
-            st.error(str(exc))
-            return
-        except Exception as exc:
-            st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
-            return
-        _ingest_status.empty()
-        audit.finish(summary)
-        st.session_state["processed_directory_batch"] = f"{batch_id}@{dir_domain}:{default_project_id}"
-        # 入库完成：结果转存后清空目录选择器并重跑（同文件上传——防再次提交的歧义）
-        st.session_state["dir_result"] = summary
-        st.session_state["directory_widget_epoch"] = st.session_state.get("directory_widget_epoch", 0) + 1
-        st.rerun()
+            if not saved:
+                job.status, job.error = "failed", no_docs_text
+                return
+
+            ingest_paths = []
+            for path, index in zip(saved, order):
+                if path.suffix.lower() in SUPPORTED_EXTENSIONS:
+                    ingest_paths.append(path)
+                else:
+                    audit.skip(index, "unsupported_type")
+            if not ingest_paths:
+                job.status, job.error = "failed", copied_none_text
+                return
+
+            job.notes.append(t("dir.copied", n=len(saved),
+                               domain=domain_dir.relative_to(knowledge_dir).as_posix(),
+                               roots="、".join(copied_roots), docs=len(ingest_paths)))
+            audit.stage = "index"
+            try:
+                summary = ingest_files(paths=ingest_paths, skip_unchanged=True, default_groups=groups,
+                                       default_doc_type=doc_type, doc_type_paths=doc_type_paths,
+                                       default_department=department,
+                                       default_project_id=default_project_id,
+                                       default_allowed_users=default_allowed_users,
+                                       owner=username,
+                                       progress=lambda stage, done, total, cur: ingest_jobs.update(
+                                           job, phase=stage, done=done, total=total, current=cur))
+            except (LLMError, VectorStoreError, EmbeddingError) as exc:
+                audit.stage = f"index: {type(exc).__name__}"
+                job.status, job.error = "failed", _friendly_ingest_error(
+                    exc, files_saved=True, files_kept_text=files_kept_text)
+                return
+            except Exception as exc:
+                audit.stage = f"index: {type(exc).__name__}"
+                job.status, job.error = "failed", _friendly_ingest_error(
+                    exc, files_saved=True, files_kept_text=files_kept_text)
+                return
+            audit.finish(summary)
+            job.summary = summary
+            job.status = "success" if (summary.ok_files or summary.skipped_files) else "failed"
+            if job.status == "failed":
+                job.error = "；".join(_friendly_file_error(f) for f in summary.failed_files[:3])
+            elif summary.failed_files:
+                job.notes.extend(_friendly_file_error(f) for f in summary.failed_files)
+
+    try:
+        job = ingest_jobs.start("目录导入", username, "directory", work)
+    except RuntimeError:
+        st.warning(t("upload.ingest.running"))
+        return
+    st.session_state["my_ingest_job_id"] = job.id
+    # 同一批次只提交一次的标记：启动即记，配合按钮的单飞灰置防重复提交
+    st.session_state["processed_directory_batch"] = f"{batch_id}@{dir_domain}:{default_project_id}"
 
 
-def _show_ingest_result(summary):
+def _show_ingest_result(summary, include_dir_status: bool = True):
     if summary.ok_files:
         st.success(t("ingest.done", ok=summary.ok_files, total=summary.total_files,
                      chunks=summary.total_chunks, secs=f"{summary.elapsed_seconds:.1f}"))
@@ -3269,6 +3382,8 @@ def _show_ingest_result(summary):
     for f in summary.failed_files:
         st.warning(f)
 
+    if not include_dir_status:
+        return  # 后台任务面板里不渲染 knowledge/ 目录现状——任务结束后的 2 秒轮询会反复查询
     st.divider()
     st.markdown(f'<div class="section-title">{t("upload.dir_status")}</div>', unsafe_allow_html=True)
     if cfg.knowledge_dir.exists():

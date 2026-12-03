@@ -174,7 +174,7 @@ def ingest_files(
     default_project_id: int | None = None,
     default_allowed_users: list[str] | None = None,
     doc_type_paths: dict[str, str] | None = None,
-    progress: Callable[[float, str], None] | None = None,
+    progress: Callable[[str, int, int, str], None] | None = None,
 ) -> IngestSummary:
     """把文件送进知识库。paths 为空时扫描整个知识目录。
 
@@ -190,8 +190,9 @@ def ingest_files(
     default_department：非空上传默认归属部门（档案字段，与权限无关）；
     人工档案 > 文件声明 > 默认，无任何推断。
     default_allowed_users：受限名单（员工用户名）；与 allowed_groups 互补。
-    progress（V3.9.2）：可选进度回调 progress(0~1, 当前阶段文案)，前台入库
-    传入用于显示百分比；CLI/MCP/重新入库不传则零开销、行为不变。
+    progress（V3.9.2）：可选进度回调 progress(stage, done, total, current)，
+    stage ∈ parse/chunk/embed/store；前台后台任务传入用于显示百分比，
+    CLI/MCP/重新入库不传则零开销、行为不变。
     """
     # 多标签页并发点入库会互相覆盖台账/向量数据，入库全程串行化（单用户无感知）
     with _ingest_lock:
@@ -222,7 +223,7 @@ def _ingest_files_impl(
     default_project_id: int | None = None,
     default_allowed_users: list[str] | None = None,
     doc_type_paths: dict[str, str] | None = None,
-    progress: Callable[[float, str], None] | None = None,
+    progress: Callable[[str, int, int, str], None] | None = None,
 ) -> IngestSummary:
     """把文件送进知识库。paths 为空时扫描整个知识目录。
 
@@ -394,8 +395,7 @@ def _ingest_files_impl(
     for path, rel, current_hash in processed:
         parse_done += 1
         if progress:
-            progress(0.05 + 0.60 * parse_done / max(parse_total, 1),
-                     f"解析与归类 {parse_done}/{parse_total}：{rel}")
+            progress("parse", parse_done, max(parse_total, 1), rel)
         try:
             parsed = parse_file(path)
         except Exception as exc:
@@ -541,6 +541,8 @@ def _ingest_files_impl(
             "document_version_source": meta["document_version_source"],
         })
     console_print(f"   共切出 {len(chunks)} 张知识卡片")
+    if progress:
+        progress("chunk", len(chunks), len(chunks), "")
     # 空文本文件（0 卡片，如无文字的扫描件/图片）：显式警告并跳过台账指纹——
     # 记了指纹会永久跳过，之后再开启 OCR 也不会重试；不记则开启后可重新入库
     zero_card_files = [d.metadata["path"] for d in cleaned_docs
@@ -572,8 +574,8 @@ def _ingest_files_impl(
     console_print(f"   向量维度：{summary.vector_dimension}")
     grant_snapshot = document_user_revocations() if default_allowed_users else {}
     if progress:
-        progress(0.72, f"向量化 {len(chunks)} 张知识卡片……")
-        # 进度模式下分批向量化：CPU 上约 5-6 秒/卡，分批让进度条在向量化阶段也在走；
+        progress("embed", 0, len(chunks), "")
+        # 进度模式下分批向量化：CPU 上长卡可达十几秒/张，分批让进度在向量化阶段也在走；
         # 不传 progress 的既有路径保持单次批量调用，行为零变化
         vectors: list = []
         embed_batch = 8
@@ -581,14 +583,13 @@ def _ingest_files_impl(
             batch_texts = [chunk.text for chunk in chunks[batch_start:batch_start + embed_batch]]
             vectors.extend(embedding.embed_texts(batch_texts))
             done = min(batch_start + embed_batch, len(chunks))
-            progress(0.72 + 0.23 * done / max(len(chunks), 1),
-                     f"向量化 {done}/{len(chunks)} 张卡片")
+            progress("embed", done, len(chunks), "")
     else:
         vectors = embedding.embed_texts([chunk.text for chunk in chunks])
 
     # ⑥ 存入向量库
     if progress:
-        progress(0.96, "写入向量库与台账……")
+        progress("store", 0, 1, "")
     with document_acl_write(retain_if=publication_owns_token) as acl_guard:
         recover_publication(vector_store, acl_guard[1])
         latest = istate.load_state(strict=not rebuild)
