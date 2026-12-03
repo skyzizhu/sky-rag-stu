@@ -2541,7 +2541,7 @@ def page_upload():
             _up_codes = [c for c in domain_reg.enabled_codes() if c != "archive"]
             domain_col, project_col = st.columns(2)
             with domain_col:
-                upload_domain = _upload_domain(_up_codes, "upload_domain", "learning", t("upload.domain"))
+                upload_domain = _upload_domain(_up_codes, "upload_domain", "projects", t("upload.domain"))
             with project_col:
                 upload_project = _upload_project(project_catalog, "upload_project", "upload_domain", _up_codes)
             type_col, department_col = st.columns(2)
@@ -2637,7 +2637,7 @@ def page_upload():
             _dir_codes = [c for c in domain_reg.enabled_codes() if c != "archive"]
             domain_col, project_col = st.columns(2)
             with domain_col:
-                dir_domain = _upload_domain(_dir_codes, "directory_domain", "learning", t("dir.target"))
+                dir_domain = _upload_domain(_dir_codes, "directory_domain", "projects", t("dir.target"))
             with project_col:
                 dir_project = _upload_project(project_catalog, "directory_project", "directory_domain", _dir_codes)
             type_col, department_col = st.columns(2)

@@ -850,11 +850,14 @@ def api_department_delete(dep_id: int, request: Request,
 # ---------------------------------------------------------------- JSON API：员工
 @app.get("/api/users")
 def api_users(dep: int | None = None, q: str = "",
+              status: str = Query("", pattern="^(|active|disabled)$"),
               page: int = Query(1, ge=1), page_size: int = Query(0, le=200),
               _: dict = Depends(require_admin_api)):
     """员工列表（users 表只放员工；管理员走 /api/admins）。
-    page_size=0 表示不分页（下拉框等场景取全量）。"""
+    page_size=0 表示不分页（下拉框等场景取全量）；status 空串=全部。"""
     users = auth_db.list_users(department_id=dep)
+    if status:
+        users = [u for u in users if u["status"] == status]
     if q:
         ql = q.strip().lower()
         users = [u for u in users

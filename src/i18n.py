@@ -274,9 +274,9 @@ _CATALOG: dict[str, dict[str, str]] = {
 
         # 知识板块
         "domain.work": "工作",
-        "domain.learning": "学习",
+        "domain.learning": "学习资料",
         "domain.life": "生活",
-        "domain.projects": "项目",
+        "domain.projects": "项目资料",
         "domain.reference": "参考资料",
         "domain.archive": "归档",
 
@@ -984,9 +984,9 @@ _CATALOG: dict[str, dict[str, str]] = {
         "common.page_num": "頁碼",
 
         "domain.work": "工作",
-        "domain.learning": "學習",
+        "domain.learning": "學習資料",
         "domain.life": "生活",
-        "domain.projects": "項目",
+        "domain.projects": "項目資料",
         "domain.reference": "參考資料",
         "domain.archive": "歸檔",
 
@@ -1681,9 +1681,9 @@ _CATALOG: dict[str, dict[str, str]] = {
         "common.page_num": "Page",
 
         "domain.work": "Work",
-        "domain.learning": "Learning",
+        "domain.learning": "Learning materials",
         "domain.life": "Life",
-        "domain.projects": "Projects",
+        "domain.projects": "Project materials",
         "domain.reference": "Reference",
         "domain.archive": "Archive",
 
@@ -2400,9 +2400,9 @@ _CATALOG: dict[str, dict[str, str]] = {
         "common.page_num": "ページ",
 
         "domain.work": "仕事",
-        "domain.learning": "学習",
+        "domain.learning": "学習資料",
         "domain.life": "生活",
-        "domain.projects": "プロジェクト",
+        "domain.projects": "プロジェクト資料",
         "domain.reference": "リファレンス",
         "domain.archive": "アーカイブ",
 

@@ -1432,12 +1432,13 @@ async function depDelete(id) {
 }
 
 /* ---------- 员工管理（仅员工；管理员账户在「管理员」标签单独管理） ---------- */
-let empFilterDep = '', empSearchInput = '', empPage = 1;
+let empFilterDep = '', empFilterStatus = '', empSearchInput = '', empPage = 1;
 const EMP_PAGE_SIZE = 20;
 async function renderEmps() {
   const deps = (await api('GET', '/api/departments')).departments;
   const qs = new URLSearchParams();
   if (empFilterDep) qs.set('dep', empFilterDep);
+  if (empFilterStatus) qs.set('status', empFilterStatus);
   if (empSearchInput) qs.set('q', encodeURIComponent(empSearchInput));
   qs.set('page', empPage);
   qs.set('page_size', EMP_PAGE_SIZE);
@@ -1473,6 +1474,11 @@ async function renderEmps() {
           <option value="">全部部门</option>
           ${deps.map(x => `<option value="${x.id}" ${String(x.id) === String(empFilterDep)
             ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+        </select>
+        <select onchange="empFilterStatus=this.value; empPage=1; renderEmps()">
+          <option value="">全部状态</option>
+          <option value="active" ${empFilterStatus === 'active' ? 'selected' : ''}>启用</option>
+          <option value="disabled" ${empFilterStatus === 'disabled' ? 'selected' : ''}>已停用</option>
         </select>
       </div>
       <div class="muted" style="margin:10px 0">输入账户名或姓名后点「🔍 搜索」（支持回车）。
