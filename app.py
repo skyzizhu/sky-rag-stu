@@ -2560,7 +2560,8 @@ def page_upload():
             upload_groups = upload_acl["allowed_groups"] if upload_acl else []
             upload_allowed_users = upload_acl["allowed_users"] if upload_acl else []
         uploads = st.file_uploader(t("upload.dropzone"),
-                                   type=SUPPORTED_UPLOAD_TYPES, accept_multiple_files=True)
+                                   type=SUPPORTED_UPLOAD_TYPES, accept_multiple_files=True,
+                                   key=f"upload_files_{st.session_state.get('upload_widget_epoch', 0)}")
         if uploads:
             st.caption(t("upload.selected", n=len(uploads), kb=f"{sum(u.size for u in uploads) / 1024:.0f}"))
         if st.button(t("upload.start"), disabled=not uploads or upload_acl is None, width="stretch", type="primary"):
@@ -2568,6 +2569,9 @@ def page_upload():
                           default_department=normalize_department(upload_department) or None,
                           default_allowed_users=upload_allowed_users,
                           default_project_id=upload_project)
+        # 入库成功后上传控件已被清空（key 轮换 + 重跑，见 _run_upload）——上一批结果在这里展示
+        if st.session_state.get("upload_result"):
+            _show_ingest_result(st.session_state["upload_result"])
         _render_upload_confirmation(uploads, upload_domain, upload_groups,
                                     default_doc_type=upload_doc_type,
                                     default_department=normalize_department(upload_department) or None,
@@ -2665,13 +2669,14 @@ def page_upload():
         native_directory_uploads = None
         batch_id = None
         if directory_mode == "drop":
-            directory_batch = directory_drop_uploader(key="directory_drop_uploader")
+            directory_batch = directory_drop_uploader(
+                key=f"directory_drop_uploader_{st.session_state.get('directory_widget_epoch', 0)}")
         else:
             native_limit_mb = st.get_option("server.maxUploadSize")
             native_directory_uploads = st.file_uploader(
                 t("dir.pick"),
                 accept_multiple_files="directory",
-                key="native_directory_picker",
+                key=f"native_directory_picker_{st.session_state.get('directory_widget_epoch', 0)}",
                 help=t("dir.native.help", limit=native_limit_mb),
             )
         decoded_entries = []
@@ -2754,6 +2759,9 @@ def page_upload():
                                  default_department=dir_department or None,
                                  default_allowed_users=dir_allowed_users,
                                  default_project_id=dir_project)
+        # 入库成功后目录选择器已被清空（key 轮换 + 重跑，见 _do_directory_upload）
+        if st.session_state.get("dir_result"):
+            _show_ingest_result(st.session_state["dir_result"])
 
     # ---------- 🌐 添加网页 Tab ----------
     if _has_web:
@@ -2762,6 +2770,7 @@ def page_upload():
             st.caption(t("web.caption"))
 
             web_url = st.text_input(t("web.url"), placeholder="https://example.com/article",
+                                    key=f"web_url_{st.session_state.get('web_widget_epoch', 0)}",
                                     help=t("web.url.help"))
             with st.container(border=True):
                 _web_codes = [c for c in domain_reg.enabled_codes() if c != "archive"]
@@ -2811,9 +2820,15 @@ def page_upload():
                                 audit=audit,
                             )
                     status.update(label=t("web.status.done"), state="complete", expanded=False)
-                    st.success(f"🎉 {result['message']}")
+                    # 入库完成：转存结果后清空网址输入并重跑——同一网页不会再被顺手二次提交
+                    st.session_state["web_result"] = f"🎉 {result['message']}"
+                    st.session_state["web_widget_epoch"] = st.session_state.get("web_widget_epoch", 0) + 1
+                    st.rerun()
                 except Exception as exc:
                     st.error(t("web.failed", err=exc))
+            # 入库成功后网址框已清空（key 轮换 + 重跑），上一条结果在这里展示
+            if st.session_state.get("web_result"):
+                st.success(st.session_state["web_result"])
 
 
 def _upload_files(uploads) -> list[tuple[str, bytes]]:
@@ -3040,7 +3055,11 @@ def _run_upload(files, plan, choices, groups, *, default_doc_type: str | None = 
                 st.error(t("chat.unexpected", err=f"{type(exc).__name__}: {exc}"))
                 return
         audit.finish(summary)
-        _show_ingest_result(summary)
+        # 入库完成：结果转存后清空上传控件并重跑——已入库的文件不再留在选区，
+        # 避免「看着还在、再点一次又开始入库」的歧义（失败路径不清空，可原样重试）
+        st.session_state["upload_result"] = summary
+        st.session_state["upload_widget_epoch"] = st.session_state.get("upload_widget_epoch", 0) + 1
+        st.rerun()
 
 
 def _do_directory_upload(entries, dir_domain, batch_id, groups=None, merge: bool = True, *,
@@ -3153,7 +3172,10 @@ def _do_directory_upload(entries, dir_domain, batch_id, groups=None, merge: bool
                 return
         audit.finish(summary)
         st.session_state["processed_directory_batch"] = f"{batch_id}@{dir_domain}:{default_project_id}"
-        _show_ingest_result(summary)
+        # 入库完成：结果转存后清空目录选择器并重跑（同文件上传——防再次提交的歧义）
+        st.session_state["dir_result"] = summary
+        st.session_state["directory_widget_epoch"] = st.session_state.get("directory_widget_epoch", 0) + 1
+        st.rerun()
 
 
 def _show_ingest_result(summary):
