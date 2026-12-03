@@ -6,7 +6,8 @@ Q→A 缓存键、Front Matter、MCP 的 domain 参数、交给 LLM 的出处行
 因此对检索零影响（tests/test_domains.py 有专门的回归测试守住这一点）。
 
 存储：storage/domains.json（前台、入库流水线、MCP、命令行入库共用）。文件不存在时
-等价于 6 个内置知识板块，编号与旧版写死的枚举完全一致——存量数据无需任何迁移。
+等价于内置知识板块（不含 life——「生活」不再作为默认板块提供，见 BUILTIN_CODES）。
+已登记 life 的存量注册表以文件为准，升级后照常工作。
 """
 
 from __future__ import annotations
@@ -22,7 +23,9 @@ from src.config import PROJECT_ROOT
 from src.project_directories import is_generated_info
 
 REGISTRY_PATH = PROJECT_ROOT / "storage" / "domains.json"
-BUILTIN_CODES = ("work", "learning", "life", "projects", "reference", "archive")
+# V3.9.2：life（生活）退出默认板块——全新部署不再生成；存量注册表里已登记的 life
+# 仍以文件为准照常工作（编号是数据身份，注册表驱动）。
+BUILTIN_CODES = ("work", "learning", "projects", "reference", "archive")
 # 系统知识板块：archive 承载归档 / 恢复；reference 是未知目录的兜底 + 网页入库的落盘位置
 RESERVED_CODES = frozenset({"archive", "reference"})
 FORBIDDEN_CODES = frozenset({"all"})  # 「全部」已被检索设置 / 知识库管理的筛选项占用

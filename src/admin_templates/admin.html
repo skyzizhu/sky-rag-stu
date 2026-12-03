@@ -130,6 +130,14 @@
   dialog .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
   dialog .row { display: flex; gap: 8px; align-items: center; }
   dialog .row input { flex: 1; }
+  /* 密码明文切换：输入框右侧眼睛按钮（新增员工 / 重置密码共用） */
+  .pw-wrap { position: relative; }
+  .pw-wrap input { padding-right: 42px !important; }
+  .pw-toggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+               width: 32px; height: 30px; padding: 0; border: 0; border-radius: 6px;
+               background: none; color: #8a93a6; font-size: 15px; line-height: 1;
+               cursor: pointer; flex: none; }
+  .pw-toggle:hover { background: #eef1f8; }
   /* 前台权限勾选列表：复选框不继承 width:100%，行内左对齐 */
   dialog .perm-list { border: 1px solid #e3e8f2; border-radius: 8px;
                       padding: 2px 12px; margin: 2px 0 10px; }
@@ -1447,7 +1455,8 @@ async function renderEmps() {
       <td style="white-space:nowrap">
         <button class="mini ghost" onclick="event.stopPropagation(); empView(${u.id})">详情</button>
         <button class="mini secondary" onclick="event.stopPropagation(); empEdit(${u.id})">编辑</button>
-        <button class="mini secondary" onclick="event.stopPropagation(); empPwdDep(${u.id})">密码/部门</button>
+        <button class="mini secondary" onclick="event.stopPropagation(); empResetDlg(${u.id})">重置密码</button>
+        <button class="mini secondary" onclick="event.stopPropagation(); empTransferDlg(${u.id})">调整部门</button>
       </td>
     </tr>`).join('');
   $('#view').innerHTML = `
@@ -1467,7 +1476,7 @@ async function renderEmps() {
         </select>
       </div>
       <div class="muted" style="margin:10px 0">输入账户名或姓名后点「🔍 搜索」（支持回车）。
-        点击任意员工行进入<b>详情</b>；「编辑」改姓名/备注/权限/状态；「密码/部门」重置密码与调部门。</div>
+        点击任意员工行进入<b>详情</b>；「编辑」改姓名/备注/权限/状态；「重置密码」「调整部门」分开操作。</div>
       <table><tr><th>ID</th><th>账户名</th><th>姓名</th><th>部门</th><th>备注（职责/职位）</th><th>状态</th><th>创建</th><th>操作</th></tr>
       ${rows || '<tr><td colspan="8" class="empty">没有匹配的员工</td></tr>'}</table>
       <div style="display:flex;gap:8px;align-items:center;margin-top:12px">
@@ -1484,8 +1493,13 @@ async function renderEmps() {
   });
 }
 function empDoSearch() { empPage = 1; renderEmps(); }
-function empCreateDlg() {
-  const opts = (window._emp_deps || []);
+async function empCreateDlg() {
+  // 部门列表打开时现拉最新——新建/改名/停用的部门立即出现在下拉里，无需刷新页面
+  let opts;
+  try {
+    opts = (await api('GET', '/api/departments')).departments.filter(x => !x.disabled);
+  } catch (e) { toast(e.message, false); return; }
+  window._emp_deps = opts;
   openDlg('新增员工', `
     <label>账户名（2~32 位字母/数字/下划线/中文，登录用）</label>
     <input id="emp-u">
@@ -1493,14 +1507,23 @@ function empCreateDlg() {
     <input id="emp-name">
     <label>选择部门</label>
     <select id="emp-dep">
-      ${opts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}
+      ${opts.length ? opts.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')
+                    : '<option value="">（尚无部门，请先到「部门管理」创建）</option>'}
     </select>
     <label>备注（职责 / 职位，可选）</label>
     <input id="emp-note" placeholder="如：产品经理 / 负责数据标注">
     <label>初始密码（≥6 位）</label>
-    <input id="emp-p1" type="password" value="${genPwd()}">
+    <div class="pw-wrap">
+      <input id="emp-p1" type="password" value="${genPwd()}">
+      <button type="button" class="pw-toggle" aria-label="显示密码"
+        onclick="empPwToggle(this)">👁</button>
+    </div>
     <label>确认密码（再次输入，与上面一致）</label>
-    <input id="emp-p2" type="password">
+    <div class="pw-wrap">
+      <input id="emp-p2" type="password">
+      <button type="button" class="pw-toggle" aria-label="显示密码"
+        onclick="empPwToggle(this)">👁</button>
+    </div>
     <div class="muted" style="margin-top:6px">创建后可在员工行「详情」里重置密码、调整部门、停用。</div>`,
     async () => {
       const u = document.querySelector('#emp-u').value.trim();
@@ -1517,6 +1540,13 @@ function empCreateDlg() {
       toast(`员工「${name || u}」已创建`);
       renderEmps();
     }, '创建');
+}
+function empPwToggle(btn) {
+  const input = btn.parentElement.querySelector('input');
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  btn.textContent = show ? '🙈' : '👁';
+  btn.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
 }
 function genPwd() {
   const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -1582,8 +1612,8 @@ async function empView(id) {
       <tr><td class="muted">有效令牌</td><td>${d.valid_tokens} 个
         <span class="muted">（吊销请去「访问令牌」页）</span></td></tr>
     </table>
-    <div class="muted">需要修改请用列表里的「编辑」（姓名/备注/权限/状态）
-      或「密码/部门」（重置密码、调整部门）。</div>`);
+    <div class="muted">需要修改请用列表里的「编辑」（姓名/备注/权限/状态）、
+      「重置密码」或「调整部门」。</div>`);
 }
 
 /* ② 编辑（姓名 · 备注 · 前台权限 · 状态）——一个保存按钮管全部 */
@@ -1629,45 +1659,47 @@ async function empToggle(uid) {
   } catch (e) { toast(e.message, false); }
 }
 
-/* ③ 密码 · 部门 */
-async function empPwdDep(id) {
-  empDlgRefresh = () => empPwdDep(id);
+/* ③ 密码与部门拆分为两个独立操作：empResetDlg（重置密码）/ empTransferDlg（调整部门） */
+async function empResetDlg(id) {
+  empDlgRefresh = () => empResetDlg(id);
+  let u;
+  try { ({ u } = await _fetchEmp(id)); }
+  catch (e) { toast(e.message, false); return; }
+  openEmpDlg(`重置密码 — ${esc(u.username)}`, `
+    <label>新密码（已自动生成，≥6 位；重置后吊销其全部访问令牌并需告知本人）</label>
+    <div class="pw-wrap">
+      <input id="emp-newpwd" type="password" value="${genPwd()}">
+      <button type="button" class="pw-toggle" aria-label="显示密码"
+        onclick="empPwToggle(this)">👁</button>
+    </div>`,
+    async () => {
+      const pwd = document.querySelector('#emp-newpwd').value;
+      if (pwd.length < 6) throw new Error('密码至少 6 位');
+      const r = await api('POST', `/api/users/${id}/reset`, { new_password: pwd });
+      toast(r.detail);
+    }, '重置');
+}
+
+async function empTransferDlg(id) {
+  empDlgRefresh = () => empTransferDlg(id);
   let u, deps;
   try { ({ u, deps } = await _fetchEmp(id)); }
   catch (e) { toast(e.message, false); return; }
-  openEmpDlg(`密码 / 部门 — ${esc(u.username)}`, `
+  const others = deps.filter(x => x.id !== u.department_id && !x.disabled);
+  openEmpDlg(`调整部门 — ${esc(u.username)}`, `
     <label>当前部门</label>
     <div style="margin:2px 0 10px"><b>${esc(u.department) || '—'}</b></div>
-    <label>重置密码（已自动生成，重置后吊销其全部令牌并需告知本人）</label>
-    <div class="row">
-      <input id="emp-newpwd" style="flex:1" value="${genPwd()}">
-      <button type="button" onclick="empReset(${u.id})">重置</button>
-    </div>
-    <label>调整部门</label>
-    <div class="row">
-      <select id="emp-transfer" style="flex:1">
-        ${deps.filter(x => x.id !== u.department_id)
-              .map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}
-      </select>
-      <button class="secondary" type="button" onclick="empTransfer(${u.id})">调入</button>
-    </div>`);
-}
-async function empReset(uid) {
-  const pwd = document.querySelector('#emp-newpwd').value;
-  if (pwd.length < 6) { toast('密码至少 6 位', false); return; }
-  try {
-    const r = await api('POST', `/api/users/${uid}/reset`, { new_password: pwd });
-    toast(r.detail);
-    if (empDlgRefresh) empDlgRefresh();
-  } catch (e) { toast(e.message, false); }
-}
-async function empTransfer(uid) {
-  const dep = document.querySelector('#emp-transfer').value;
-  try {
-    const r = await api('POST', `/api/users/${uid}/department`, { department_id: +dep });
-    toast(`已调入「${r.department}」`);
-    if (empDlgRefresh) empDlgRefresh();
-  } catch (e) { toast(e.message, false); }
+    <label>调整到</label>
+    <select id="emp-transfer">
+      ${others.length ? others.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')
+                      : '<option value="">（没有其他可调入的部门）</option>'}
+    </select>`,
+    async () => {
+      const dep = document.querySelector('#emp-transfer').value;
+      if (!dep) throw new Error('没有可调入的部门');
+      const r = await api('POST', `/api/users/${id}/department`, { department_id: +dep });
+      toast(`已调入「${r.department}」`);
+    }, '调入');
 }
 function userResetDlg(id, username) {
   openDlg(`重置密码 — ${username}`,
