@@ -432,6 +432,27 @@ def outbound_messages(messages: list[dict]) -> list[dict]:
     return snap.outbound_messages(messages) if snap else messages
 
 
+def outbound_obj(obj):
+    """递归出网化任意 JSON 载荷（MCP 返回内容用）：dict/list 深遍历，字符串替换。
+
+    键名（字段名）不参与转换；数字/布尔/None 原样。无映射时原对象返回。
+    """
+    snap = snapshot()
+    if snap is None:
+        return obj
+    return _outbound_walk(obj, snap)
+
+
+def _outbound_walk(obj, snap: Snapshot):
+    if isinstance(obj, str):
+        return snap.to_outbound(obj)
+    if isinstance(obj, dict):
+        return {key: _outbound_walk(value, snap) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_outbound_walk(value, snap) for value in obj]
+    return obj
+
+
 def usage_for_question(question: str) -> Usage:
     snap = snapshot()
     return snap.usage_for_question(question) if snap else Usage()

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from functools import lru_cache
 
@@ -15,6 +16,13 @@ from openai import APIConnectionError, APIStatusError, AuthenticationError, NotF
 from src.config import AppConfig, get_config
 from src.console import console_print
 from src.context import estimate_tokens
+
+# V3.9.2 拒答识别（尽力而为）：服务商因敏感内容拦截/安全策略拒答时的报错特征词。
+# 各服务商真实形态不一，命中即附加指引，不改变原有错误分类。
+_POLICY_HINT_RE = re.compile(
+    r"(content[_ -]?(?:filter|policy|moderation)|sensitive|安全策略|敏感|审核|拦截|违规|政策)",
+    re.I,
+)
 
 
 class LLMError(Exception):
@@ -110,6 +118,14 @@ class LLMClient:
         if isinstance(exc, RateLimitError):
             return LLMError("触发服务商限流（余额不足或请求太频繁），请稍后重试或检查账户余额。")
         status = getattr(exc, "status_code", None)
+        detail = str(exc)
+        if _POLICY_HINT_RE.search(detail):
+            # V3.9.2：疑似敏感内容拦截——给用户明确原因与出路，而不是裸的 4xx 文案
+            hint = ("服务商提示内容可能触发安全策略（敏感信息拦截）。可尝试换更聚焦的问法；"
+                    "若涉及公司代号/专有名词，请联系管理员完善映射表。")
+            if status and 400 <= status < 500:
+                return LLMError(f"大模型服务返回客户端错误（{status}）。{hint}")
+            return LLMError(f"大模型调用失败。{hint} 原始错误：{type(exc).__name__}: {exc}")
         if status == 402:
             return LLMError("账户余额不足（402）。请充值后重试，或更换 .env 里的 LLM 服务商。")
         if status and 400 <= status < 500:

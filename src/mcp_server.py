@@ -163,15 +163,50 @@ def _log_qa(question: str, result, top_k: int, elapsed: float,
     user = _request_user.get() or {}
     username = username if username is not None else str(user.get("username") or "local")
     department = department if department is not None else str(user.get("department") or "")
+    from src import term_map
+
+    # V3.9.2 术语映射：MCP 使用记录同样只存出网形式（问题/回答/来源名里的
+    # 全称→代号）；to_outbound 幂等，已是代号的文本原样通过。
     auth_db.log_qa_event(
         username=username,
         department=department,
-        entry=_ENTRY, question=question, answer=result.answer or "",
-        sources=result.sources, filters=result.filters,
+        entry=_ENTRY, question=term_map.to_outbound(question),
+        answer=term_map.to_outbound(result.answer or ""),
+        sources=term_map.outbound_obj(result.sources),
+        filters=result.filters,
         top_k=top_k, elapsed=elapsed,
         usage=usage_for_log(result),
         mcp_context=mcp_context,
     )
+
+
+def _term_map_outbound_enabled() -> bool:
+    """MCP 出站代号化是否生效：总开关 + MCP 独立开关同时打开。"""
+    from src.config import get_config
+
+    try:
+        cfg = get_config()
+        return bool(cfg.term_map_enabled and cfg.term_map_mcp_outbound)
+    except Exception:
+        return False
+
+
+def _outbound_json(text: str) -> str:
+    """V3.9.2 术语映射：MCP 返回给客户端的内容统一出网化（全称/别名→代号）。
+
+    客户端 Agent 可能接云端模型——卡片原文、全文、回答、来源名、路径里的真实
+    名称在返回前统一换成代号。开关关闭或无映射时原字符串原样返回；解析失败
+    （非 JSON）也原样返回，绝不因映射组件吞掉工具结果。
+    """
+    if not _term_map_outbound_enabled():
+        return text
+    from src import term_map
+
+    try:
+        payload = json.loads(text)
+    except (ValueError, TypeError):
+        return text
+    return json.dumps(term_map.outbound_obj(payload), ensure_ascii=False, indent=2)
 
 
 def _filters(domain: str | None, status: str | None, *,
@@ -746,6 +781,12 @@ def _tool_get_document_impl(document_ids: list[str], page: int = 1, page_size: i
 
     if isinstance(document_ids, str):  # 容错：直接调用时允许传单个字符串
         document_ids = [document_ids]
+    if section:
+        # V3.9.2 术语映射：Agent 引用的章节名来自出网化结果（代号形式），转回
+        # 全称再去匹配库内原始章节名；传真实章节名时无命中、原样通过。
+        from src import term_map
+
+        section = term_map.codes_to_terms(str(section))
     wanted = [str(d).strip() for d in (document_ids or []) if str(d or "").strip()]
     wanted = list(dict.fromkeys(wanted))[:10]  # 去重，避免同一篇重复返回/重复审计
     if not wanted:
@@ -1047,10 +1088,10 @@ async def knowledge_qa(question: str, top_k: int = 5, domain: str | None = None,
                        project: str | int | None = None,
                        business_direction: str | int | None = None) -> str:
     """从知识库回答并引用来源。可在问题中列出 2 至 4 个项目比较负责人、预算或计算合计。"""
-    return await anyio.to_thread.run_sync(
+    return _outbound_json(await anyio.to_thread.run_sync(
         functools.partial(_tool_knowledge_qa_impl, question, top_k, domain, status,
                           history, ctx, doc_type=doc_type, department=department,
-                          project=project, business_direction=business_direction))
+                          project=project, business_direction=business_direction)))
 
 
 async def knowledge_search(question: str, top_k: int | None = None, domain: str | None = None,
@@ -1062,11 +1103,11 @@ async def knowledge_search(question: str, top_k: int | None = None, domain: str 
                            history: list[dict] | None = None,
                            max_evidence_tokens: int | None = None) -> str:
     """在知识库中检索原文片段。多项目预算比较按项目返回证据及缺项。"""
-    return await anyio.to_thread.run_sync(
+    return _outbound_json(await anyio.to_thread.run_sync(
         functools.partial(_tool_knowledge_search_impl, question, top_k, domain,
                           status, ctx, doc_type=doc_type, department=department,
                           project=project, business_direction=business_direction,
-                          history=history, max_evidence_tokens=max_evidence_tokens))
+                          history=history, max_evidence_tokens=max_evidence_tokens)))
 
 
 async def knowledge_digest(topic: str, domain: str | None = None,
@@ -1076,10 +1117,10 @@ async def knowledge_digest(topic: str, domain: str | None = None,
                            project: str | int | None = None,
                            business_direction: str | int | None = None) -> str:
     """跨文档知识总结：围绕一个主题综合多文档生成结构化摘要（详见实现说明）。"""
-    return await anyio.to_thread.run_sync(
+    return _outbound_json(await anyio.to_thread.run_sync(
         functools.partial(_tool_knowledge_digest_impl, topic, domain, status,
                           top_k, ctx, doc_type=doc_type, department=department,
-                          project=project, business_direction=business_direction))
+                          project=project, business_direction=business_direction)))
 
 
 async def get_document(document_ids: list[str], page: int = 1, page_size: int = 5,
@@ -1090,11 +1131,11 @@ async def get_document(document_ids: list[str], page: int = 1, page_size: int = 
                        business_direction: str | int | None = None,
                        version: str | None = None, status: str | None = None) -> str:
     """按 document_id 获取一篇或多篇文档的全文/分页片段（详见实现说明）。"""
-    return await anyio.to_thread.run_sync(
+    return _outbound_json(await anyio.to_thread.run_sync(
         functools.partial(_tool_get_document_impl, document_ids, page, page_size,
                           mode, section, ctx, doc_type=doc_type, department=department,
                           project=project, business_direction=business_direction,
-                          version=version, status=status))
+                          version=version, status=status)))
 
 
 async def list_documents(domain: str | None = None, status: str = "active",
@@ -1104,16 +1145,16 @@ async def list_documents(domain: str | None = None, status: str = "active",
                          business_direction: str | int | None = None,
                          page: int = 1, page_size: int = 100) -> str:
     """按权限枚举知识库目录（详见实现说明）。"""
-    return await anyio.to_thread.run_sync(
+    return _outbound_json(await anyio.to_thread.run_sync(
         functools.partial(_tool_list_documents_impl, domain, status, ctx,
                           doc_type=doc_type, department=department,
                           project=project, business_direction=business_direction,
-                          page=page, page_size=page_size))
+                          page=page, page_size=page_size)))
 
 
 async def knowledge_status(ctx: Context | None = None) -> str:
     """检查知识库服务就绪状态（详见实现说明）。"""
-    return await anyio.to_thread.run_sync(_tool_knowledge_status_impl)
+    return _outbound_json(await anyio.to_thread.run_sync(_tool_knowledge_status_impl))
 
 
 # docstring 归位：impl 上维护完整说明（含 {DOMAIN_CODES} 替换），公开函数继承展示

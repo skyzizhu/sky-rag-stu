@@ -115,6 +115,9 @@ class AppConfig:
     # V3.9.2 术语映射（代号↔全称）总开关：出网代号化（LLM 出口）+ 本机检索对照
     # 写法 + Web 显示还原。映射表为空时组件自动旁路；关闭后重启服务即恢复历史行为。
     term_map_enabled: bool = field(default_factory=lambda: _env_bool("TERM_MAP_ENABLED", True))
+    # MCP 出站代号化独立开关：返回给客户端的内容（卡片原文/全文/回答/来源名）也统一
+    # 换成代号，防止真实名称经外部 Agent 所接的云端模型外泄；纯内网本地模型可关闭。
+    term_map_mcp_outbound: bool = field(default_factory=lambda: _env_bool("TERM_MAP_MCP_OUTBOUND", True))
 
     # 列举第一阶段：文档精排/展开与目录扫描预算；不与普通问答 Top K 绑定。
     enum_rerank_docs: int = field(default_factory=lambda: max(1, _env_int("ENUM_RERANK_DOCS", 24)))
