@@ -43,6 +43,7 @@ from src.enumeration import (enumeration_route, is_staff_total_question, catalog
                              document_key, group_documents, expand_documents, coverage_notice,
                              document_read_priority)
 from src.llm import LLMClient, get_llm_client, new_usage, strip_think_tags
+from src import term_map  # V3.9.2 术语映射（代号↔全称）：出网闸口在 llm 层，这里做检索加法与字面字段回转
 from src.mcp_search_limits import MCP_SEARCH_MAX_TOKENS, MCP_SEARCH_MAX_TOP_K
 from src.metadata import build_document_metadata, chunk_sequence, document_id_for, version_from_filename
 from src.permissions import classify_visibility, normalize_visibility
@@ -1449,6 +1450,9 @@ def query_evidence(
                               conversation_context=conversation_context)
         record_stage_usage(result, "query_understanding", qu.usage)
         result.elapsed["query_understanding"] = qu.elapsed  # 生成半程的 total 依赖此项
+        # V3.9.2 术语映射：QU 看到的是出网代号形式，其字面产物先对齐回用户问题
+        # 里的写法（metadata_scope / 点名文件），检索字段补上对照写法（只加不删）。
+        term_map.augment_query_understanding(qu, question)
         search_query = qu.vector_query or search_query
         qu_filters = dict(qu.filters)
         # 语义判定合并：LLM 识别出计数/列举意图而词表没命中时，同样进入枚举通道——
@@ -1497,6 +1501,11 @@ def query_evidence(
             summary="原始问题直接进入向量化，未做改写与条件推断",
             items=[("输入 / 输出", question)],
         ))
+
+    # V3.9.2 术语映射：检索文本补对照写法——问题含映射词时追加另一种写法
+    # （代号↔全称），两种写法的文档都能召回；无映射词时逐字节不变。
+    # QU 关闭的检索模式（MCP query 通道）同样生效。
+    search_query = term_map.augment_query_text(search_query, question)
 
     selected_text = selected_project_text(question)
     scope_question = selected_text if selected_text and extract_scope(selected_text).get("project") else question
@@ -1737,6 +1746,7 @@ def query_evidence(
         # 各文档事实在候选池互相稀释。LLM 已拆分（≥2 个子查询）时以 LLM 结果为准。
         fallback_queries = enumerated_sub_queries(question)
         if len(fallback_queries) >= 2:
+            fallback_queries = term_map.augment_each_query(fallback_queries, question)
             sub_q_lists = fallback_queries
             trace.append(make_node(
                 "🔀", "确定性查询拆分", time_str=now_str(),
@@ -1758,7 +1768,8 @@ def query_evidence(
                     # 该范围只描述历史版本的落点；历史侧沿用 merged_filters 保留它。
                     side_filters.pop("domain", None)
                 result.retrieved.extend(retriever.retrieve(
-                    question, top_k=recall_k, filters=side_filters,
+                    term_map.augment_query_text(question, question),
+                    top_k=recall_k, filters=side_filters,
                     trace=None, use_hybrid=use_hybrid, diagnostics=retrieval_diagnostics,
                 ))
         searched_statuses = [status for statuses in version_scopes.values() for status in statuses]

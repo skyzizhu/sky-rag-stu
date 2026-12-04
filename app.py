@@ -41,6 +41,7 @@ from src.app_settings import (
 from src import auth_client  # noqa: E402  # V3.7 登录/注册/偏好（FastAPI 认证服务 8700）
 from src import auth_db, projects  # noqa: E402
 from src import ingest_jobs  # noqa: E402  # V3.9.2 前台入库后台任务登记
+from src import term_map  # noqa: E402  # V3.9.2 术语映射：Web 边界显示还原（逐条目跟随用户用词）
 from src.permissions import scope_filters, visible_groups, write_group_options  # noqa: E402
 from src.answer_format import format_answer_markdown  # noqa: E402
 from src.config import get_config  # noqa: E402
@@ -2431,18 +2432,26 @@ def page_chat():
                     )
                 progress_ph.empty()
                 answer_ph = st.empty()
+                # V3.9.2 术语映射：管线产出是出网（代号）形式。在 Web 边界还原成
+                # 显示形式——逐条目跟随用户用词（代号问→代号、全称问→全称、都没提
+                # →问题里没出现过代号才还原全称）。流式用带缓冲的还原器防止词条被
+                # 增量劈开；最终答案以管线权威文本整体还原；会话/日志存的都是还原后
+                # 的显示形式，提问原话不动。
+                restorer = term_map.display_restorer(question)
                 # V3.9.1 流式渲染节流：每个 delta 都对全量文本重跑 format_answer_markdown
                 # 并整段重绘，长回答会 O(n²) 变慢；这里按时间节流（≥120ms 才重绘一次），
                 # 尾部光标与最终答案不受影响
                 import time as _time
                 _last_paint = 0.0
                 for delta in deltas:
-                    full_text += delta
+                    full_text += restorer.feed(delta)
                     now = _time.perf_counter()
                     if now - _last_paint >= 0.12:
                         _last_paint = now
                         answer_ph.markdown(format_answer_markdown(full_text) + " ▌")
-                formatted_answer = format_answer_markdown(result.answer or "")
+                formatted_answer = format_answer_markdown(
+                    term_map.to_display(result.answer or "", question))
+                restorer.finish()
                 answer_ph.markdown(formatted_answer)
                 progress_ph.empty()
                 result.answer = formatted_answer or None
@@ -3445,20 +3454,22 @@ def page_manage():
                     username=_sum_au.get("username"),
                 )
             # V3.7.1 使用记录：跨文档总结同样落库（管理员操作）
+            # V3.9.2 术语映射：答案先在 Web 边界还原显示形式再落库/展示
+            summary_answer = term_map.to_display(result.answer or "", str(sum_topic.strip()))
             _sum_user = st.session_state.get("auth_user") or {}
             auth_db.log_qa_event(
                 username=str(_sum_user.get("username") or "local"),
                 department=str(_sum_user.get("department") or ""),
                 entry="manage_summary",
                 question=str(sum_topic.strip()),
-                answer=result.answer or "",
+                answer=summary_answer,
                 sources=result.sources,
                 filters=result.filters,
                 top_k=10,
                 elapsed=float(result.elapsed.get("total", 0)),
                 usage=usage_for_log(result),
             )
-            st.markdown(result.answer or t("manage.sum.empty"))
+            st.markdown(summary_answer or t("manage.sum.empty"))
             if result.sources:
                 st.caption(t("manage.sum.sources",
                              names="、".join(sorted({s["source"] for s in result.sources}))))

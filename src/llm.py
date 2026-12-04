@@ -132,7 +132,14 @@ class LLMClient:
                 temperature: float | None = None):
         """调用 OpenAI 兼容接口。include_usage：流式末尾附带 usage 统计 chunk——
         个别兼容服务不支持该参数（报 400 / TypeError），此时去掉重试一次。
-        temperature：按次覆盖全局生成温度（分类类调用如 Query 理解用 0 保证可复现）。"""
+        temperature：按次覆盖全局生成温度（分类类调用如 Query 理解用 0 保证可复现）。
+
+        V3.9.2 出网闸口：所有发往大模型的内容在此统一过术语映射——全称/别名换成
+        代号（问题、对话历史、检索卡片、文件名、入库打标签一律覆盖）。这是唯一
+        出网点：没有命中时逐字节原样返回，映射关闭/表为空零开销。
+        """
+        from src import term_map  # 局部引入避免加载顺序耦合
+        messages = term_map.outbound_messages(messages)
         kwargs = dict(
             model=self.cfg.llm_model,
             messages=messages,

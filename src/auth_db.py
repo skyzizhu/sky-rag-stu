@@ -73,6 +73,35 @@ CREATE TABLE IF NOT EXISTS retrieval_acl_epoch (
 )
 """
 
+# V3.9.2 术语映射（代号↔全称）：代号给人看、全称是库里真实写法。编辑走后台接口，
+# 三个服务查询时直读本库；任何写入都会 touch_retrieval_scope 使问答缓存失效。
+# aliases 存 JSON 字符串数组；revision 是乐观锁（前台并发编辑冲突检测）。
+TERM_MAP_SCHEMA = """
+CREATE TABLE IF NOT EXISTS term_map (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL,
+    term TEXT NOT NULL,
+    aliases TEXT NOT NULL DEFAULT '[]',
+    category TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_term_map_code ON term_map(code COLLATE NOCASE);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_term_map_term ON term_map(term COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS term_map_change_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_term_map_logs_time ON term_map_change_logs(id DESC);
+"""
+
 
 _LOG_COLS = """
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -290,6 +319,7 @@ def init_db() -> None:
         conn.executescript(_SCHEMA)
         conn.execute(PROJECT_DIRECTORIES_SCHEMA)
         conn.execute(_RETRIEVAL_ACL_SCHEMA)
+        conn.executescript(TERM_MAP_SCHEMA)
         ensure_ingest_log_schema(conn)
         _init_department_permissions(conn)
         # Add optional diagnostics to existing logs without rewriting old rows.

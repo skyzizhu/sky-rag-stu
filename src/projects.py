@@ -129,6 +129,22 @@ def resolve_project_filter(project: str | int | None,
                     if len(matches) > 1:
                         raise ValueError(f'项目「{project}」匹配多个主档，请使用准确的项目名称或 ID')
                     selected = next(iter(matches), None)
+            if selected is None and allow_name_variants and isinstance(project, str):
+                # V3.9.2 术语映射：输入恰好是映射表里的代号/别名 → 换成全称再按登记名
+                # 解析（全称=登记项目名时自动关联）。多个全称命中=歧义，拒绝猜测，
+                # 与上面的多主档行为一致。模块查询侧的映射关闭时此处为空集零开销。
+                from src.term_map import alias_targets
+
+                suffix = next((suffix for suffix in PROJECT_SUFFIXES if project.endswith(suffix)), "")
+                base_name = project.removesuffix(suffix).rstrip() or project
+                targets = sorted(set(alias_targets(project)) | set(alias_targets(base_name)))
+                if len(targets) > 1:
+                    raise ValueError(f'项目「{project}」匹配多个主档，请使用准确的项目名称或 ID')
+                if targets:
+                    selected = conn.execute(
+                        'SELECT id, direction_id FROM projects WHERE name=?',
+                        (targets[0],),
+                    ).fetchone()
             if selected is None:
                 raise ValueError(f'找不到项目「{project}」，请使用准确的项目名称或 ID')
         if business_direction is None:

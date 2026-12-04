@@ -223,16 +223,24 @@ def _project_turn(text: str, catalog: list[dict]) -> dict:
     text_nfkc = unicodedata.normalize("NFKC", text)
     spans = []
     identities = set()
+    # V3.9.2 术语映射：问题里写的是某项目的代号（该词条的全称=登记项目名）时，
+    # 代号与登记名等价参与命中；映射关闭/无登记时索引为空，行为不变。
+    from src.term_map import codes_by_term_index
+
+    codes_by_name = codes_by_term_index()
     for project in catalog:
         name = unicodedata.normalize("NFKC", project["name"])
-        before = r"(?<![a-z0-9_])" if name[0].isascii() and name[0].isalnum() else ""
-        after = r"(?![a-z0-9_])" if name[-1].isascii() and name[-1].isalnum() else ""
-        for match in re.finditer(before + re.escape(name) + after, text_nfkc, re.I):
-            start, end = match.span()
-            if _in_content(text_nfkc, start) or any(a <= start and end <= b for a, b in spans):
-                continue
-            spans.append((start, end))
-            identities.add(project["id"])
+        name_forms = [name] + [unicodedata.normalize("NFKC", code)
+                               for code in codes_by_name.get(name.casefold(), ())]
+        for form in name_forms:
+            before = r"(?<![a-z0-9_])" if form[0].isascii() and form[0].isalnum() else ""
+            after = r"(?![a-z0-9_])" if form[-1].isascii() and form[-1].isalnum() else ""
+            for match in re.finditer(before + re.escape(form) + after, text_nfkc, re.I):
+                start, end = match.span()
+                if _in_content(text_nfkc, start) or any(a <= start and end <= b for a, b in spans):
+                    continue
+                spans.append((start, end))
+                identities.add(project["id"])
     explicit = extract_scope(text).get("project")
     if not identities and not explicit:
         return {"issue": "project_reference"} if selected is not None else {}
