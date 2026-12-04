@@ -182,3 +182,63 @@ def save_prefs(username: str, settings: dict) -> None:
                       timeout=_TIMEOUT)
     except requests.RequestException:
         pass
+
+
+# ---------------------------------------------------------------- 术语映射（V3.9.2：全员可查、授权可编）
+def term_map_list(session_cookie: str = "") -> tuple[list[dict], str]:
+    """拉取映射表（所有登录员工可读）。返回 (entries, 错误)。"""
+    data, err = _get_json(f"/api/term-map?front_auth={requests.utils.quote(session_cookie or '')}")
+    if err:
+        return [], err
+    return data.get("entries") or [], ""
+
+
+def term_map_logs(session_cookie: str = "", limit: int = 100) -> tuple[list[dict], str]:
+    data, err = _get_json(f"/api/term-map/logs?front_auth="
+                          f"{requests.utils.quote(session_cookie or '')}&limit={limit}")
+    if err:
+        return [], err
+    return data.get("logs") or [], ""
+
+
+def _term_map_post(path: str, session_cookie: str, extra: dict | None = None,
+                   browser: bool = False) -> tuple[dict | None, str]:
+    body = {"front_auth": session_cookie or "", **(extra or {})}
+    if browser:
+        body.update(browser_context())
+    return _post_json(path, body)
+
+
+def term_map_create(session_cookie: str, code: str, term: str, aliases=None,
+                    category: str = "", note: str = "") -> tuple[dict | None, str]:
+    data, err = _term_map_post("/api/term-map", session_cookie, {
+        "code": code, "term": term, "aliases": list(aliases or []),
+        "category": category, "note": note,
+    }, browser=True)
+    return data, err
+
+
+def term_map_update(session_cookie: str, entry_id: int, code: str, term: str,
+                    aliases=None, category: str = "", note: str = "",
+                    expected_revision: int | None = None) -> tuple[dict | None, str]:
+    data, err = _term_map_post("/api/term-map/update", session_cookie, {
+        "entry_id": entry_id, "code": code, "term": term,
+        "aliases": list(aliases or []), "category": category, "note": note,
+        "expected_revision": expected_revision,
+    }, browser=True)
+    return data, err
+
+
+def term_map_toggle(session_cookie: str, entry_id: int, enabled: bool) -> tuple[dict | None, str]:
+    return _term_map_post("/api/term-map/toggle", session_cookie,
+                          {"entry_id": entry_id, "enabled": enabled}, browser=True)
+
+
+def term_map_delete(session_cookie: str, entry_id: int) -> tuple[dict | None, str]:
+    return _term_map_post("/api/term-map/delete", session_cookie,
+                          {"entry_id": entry_id}, browser=True)
+
+
+def term_map_import(session_cookie: str, rows: list[dict], mode: str = "skip") -> tuple[dict | None, str]:
+    return _term_map_post("/api/term-map/import", session_cookie,
+                          {"rows": rows, "mode": mode}, browser=True)

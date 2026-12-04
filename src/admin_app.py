@@ -38,6 +38,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.routing import Match
 
 from src import auth_db, business_directions, admin_audit, ingest_audit, projects
+from src import term_map_store  # V3.9.2 术语映射（全员可查、授权可编）
+from src.term_map_store import TermMapConflict
 from src.config import get_config
 from src.dashboard_stats import ingestion_statistics, knowledge_inventory, usage_statistics
 
@@ -1668,6 +1670,153 @@ def api_self_profile(body: SelfProfileBody, request: Request):
     if user is None:  # 更新与重读之间被并发删除：以本次提交值为准
         return {"ok": True, "real_name": body.real_name.strip(), "note": body.note.strip()}
     return {"ok": True, "real_name": user["real_name"], "note": user["note"]}
+
+
+# ---------------------------------------------------------------- 术语映射（V3.9.2：全员可查，授权可编）
+class TermMapEntryBody(ContextFields):
+    front_auth: str = ""  # 浏览器 front_auth 登录态 Cookie（凭证边界，同 /auth/profile）
+    entry_id: int | None = None
+    code: str = Field(default="", max_length=60)
+    term: str = Field(default="", max_length=120)
+    aliases: list[str] = Field(default_factory=list)
+    category: str = Field(default="", max_length=40)
+    note: str = Field(default="", max_length=500)
+    expected_revision: int | None = None  # 乐观锁：编辑期间被他人修改则拒绝
+    enabled: bool = True
+
+
+class TermMapImportBody(ContextFields):
+    front_auth: str = ""
+    mode: str = "skip"  # skip=已有代号跳过 / overwrite=按代号覆盖更新
+    rows: list[dict] = Field(default_factory=list)
+
+
+def _term_map_viewer(front_auth: str, request):
+    """验证 front_auth 登录态；返回 (user, None) 或 (None, 401 响应)。
+
+    与 /auth/profile 同一凭证边界：username 必须与 Cookie 匹配（Cookie 浏览器
+    直连时读，经 Streamlit 转发时由服务端附带）。
+    """
+    cookie = front_auth or (request.cookies.get("front_auth", "") if request is not None else "")
+    verified = auth_db.verify_session_cookie(cookie)
+    if not verified:
+        return None, JSONResponse({"ok": False, "detail": "登录态已失效，请重新登录"}, status_code=401)
+    user = auth_db.get_user(verified)
+    if user is None or user.get("status") != "active":
+        return None, JSONResponse({"ok": False, "detail": "登录态已失效，请重新登录"}, status_code=401)
+    return user, None
+
+
+def _term_map_editor(user):
+    """映射表维护权限检查；返回 403 响应或 None。"""
+    if "term_map" not in (user.get("permissions") or []):
+        return JSONResponse({"ok": False, "detail": "没有映射表维护权限，请联系管理员在后台分配"},
+                            status_code=403)
+    return None
+
+
+@app.get("/api/term-map")
+def api_term_map_list(request: Request, front_auth: str = ""):
+    """映射表查询：所有登录员工可读（回答用词与提问直接相关，无需隐藏）。"""
+    user, denied = _term_map_viewer(front_auth, request)
+    if denied:
+        return denied
+    return {"ok": True, "entries": term_map_store.list_entries()}
+
+
+@app.get("/api/term-map/logs")
+def api_term_map_logs(request: Request, front_auth: str = "", limit: int = 100):
+    user, denied = _term_map_viewer(front_auth, request)
+    if denied:
+        return denied
+    return {"ok": True, "logs": term_map_store.list_change_logs(limit)}
+
+
+@app.post("/api/term-map")
+def api_term_map_create(body: TermMapEntryBody, request: Request):
+    user, denied = _term_map_viewer(body.front_auth, request)
+    if denied:
+        return denied
+    if denied_editor := _term_map_editor(user):
+        return denied_editor
+    try:
+        entry, warnings = term_map_store.create_entry(
+            body.code, body.term, body.aliases, body.category, body.note,
+            actor=str(user["username"]))
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+    return {"ok": True, "entry": entry, "warnings": warnings}
+
+
+@app.post("/api/term-map/update")
+def api_term_map_update(body: TermMapEntryBody, request: Request):
+    user, denied = _term_map_viewer(body.front_auth, request)
+    if denied:
+        return denied
+    if denied_editor := _term_map_editor(user):
+        return denied_editor
+    if body.entry_id is None:
+        return JSONResponse({"ok": False, "detail": "缺少词条 ID"}, status_code=400)
+    try:
+        entry, warnings = term_map_store.update_entry(
+            body.entry_id, code=body.code, term=body.term, aliases=body.aliases,
+            category=body.category, note=body.note,
+            expected_revision=body.expected_revision, actor=str(user["username"]))
+    except TermMapConflict as exc:
+        return JSONResponse({"ok": False, "detail": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+    return {"ok": True, "entry": entry, "warnings": warnings}
+
+
+@app.post("/api/term-map/toggle")
+def api_term_map_toggle(body: TermMapEntryBody, request: Request):
+    user, denied = _term_map_viewer(body.front_auth, request)
+    if denied:
+        return denied
+    if denied_editor := _term_map_editor(user):
+        return denied_editor
+    if body.entry_id is None:
+        return JSONResponse({"ok": False, "detail": "缺少词条 ID"}, status_code=400)
+    try:
+        entry = term_map_store.set_enabled(body.entry_id, body.enabled,
+                                           actor=str(user["username"]))
+    except LookupError as exc:
+        return JSONResponse({"ok": False, "detail": str(exc)}, status_code=404)
+    return {"ok": True, "entry": entry}
+
+
+@app.post("/api/term-map/delete")
+def api_term_map_delete(body: TermMapEntryBody, request: Request):
+    user, denied = _term_map_viewer(body.front_auth, request)
+    if denied:
+        return denied
+    if denied_editor := _term_map_editor(user):
+        return denied_editor
+    if body.entry_id is None:
+        return JSONResponse({"ok": False, "detail": "缺少词条 ID"}, status_code=400)
+    try:
+        term_map_store.delete_entry(body.entry_id, actor=str(user["username"]))
+    except LookupError as exc:
+        return JSONResponse({"ok": False, "detail": str(exc)}, status_code=404)
+    return {"ok": True}
+
+
+@app.post("/api/term-map/import")
+def api_term_map_import(body: TermMapImportBody, request: Request):
+    user, denied = _term_map_viewer(body.front_auth, request)
+    if denied:
+        return denied
+    if denied_editor := _term_map_editor(user):
+        return denied_editor
+    mode = body.mode if body.mode in ("skip", "overwrite") else "skip"
+    if not body.rows or not isinstance(body.rows, list):
+        return JSONResponse({"ok": False, "detail": "没有可导入的数据行"}, status_code=400)
+    if len(body.rows) > 5000:
+        return JSONResponse({"ok": False, "detail": "单次最多导入 5000 行"}, status_code=400)
+    summary = term_map_store.import_entries(body.rows, mode=mode,
+                                            actor=str(user["username"]))
+    return {"ok": True, **summary}
 
 
 if __name__ == "__main__":
