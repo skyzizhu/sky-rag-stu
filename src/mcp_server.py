@@ -508,6 +508,7 @@ def _tool_knowledge_qa_impl(
         top_k: 召回知识卡片数量，默认 5，范围 1~10
         domain: 可选，限定知识板块编号（{DOMAIN_CODES}）
         status: 可选，知识状态过滤（active=生效 / archive=已归档 / expired=历史版本）
+        术语代号：项目等专有名词可用公司代号或全称提问（如「A项目」=其全称），两者都能命中。
         history: 可选，按时间顺序的对话消息。项目指代最多看 24 条，模型最近对话最多取 6 条。
         doc_type: 可选，文档类型原始标签（去首尾空白，最多 80 字符，精确匹配、不合并别名）；留空/all 不限，__unclassified__ 仅查未分类
         department: 可选，归属部门名称原文（去首尾空白精确匹配，不合并别名）；留空/all 不限，__no_department__ 仅查未指定
@@ -584,6 +585,7 @@ def _tool_knowledge_search_impl(
             项目比较按项目分配，有明确缺证且预算受限时可自动扩容。语义列举和文件清单各有独立的默认预算。
         domain: 可选，限定知识板块编号（{DOMAIN_CODES}）
         status: 可选，知识状态过滤（active/archive/expired）
+        术语代号：项目等专有名词可用公司代号或全称提问（如「A项目」=其全称），两者都能命中。
         doc_type: 可选，文档类型原始标签（去首尾空白，最多 80 字符，精确匹配、不合并别名）；留空/all 不限，__unclassified__ 仅查未分类
         department: 可选，归属部门名称原文（去首尾空白精确匹配，不合并别名）；留空/all 不限，__no_department__ 仅查未指定
         project: 可选，使用完整名称、唯一简称或正整数 ID 限定项目；省略或留空表示不限
@@ -763,7 +765,8 @@ def _tool_get_document_impl(document_ids: list[str], page: int = 1, page_size: i
               page_kind 区分 PDF 物理页、幻灯片与 Word 显式分页段。
         page_size: fragments 模式每页卡片数（1~20，默认 5）
         mode: "fragments"（分页片段）或 "full"（拼接全文）
-        section: 可选，章节名关键词——只返回章节名包含它的内容（大小写不敏感）
+        section: 可选，章节名关键词——只返回章节名包含它的内容（大小写不敏感）。
+              章节名可传检索结果里显示的形式（含公司代号），系统会自动对应到原始章节名。
         doc_type: 可选，文档类型原始标签；留空/all 不限，__unclassified__ 仅查未分类。
         department: 可选，归属部门名称原文；留空/all 不限，__no_department__ 仅查未指定。
         version: 可选，匹配结果中的精确版本号。批量读取时同一版本条件适用于所有文档。
