@@ -19,7 +19,7 @@
 在 PowerShell 中执行，把示例仓库地址替换为实际地址：
 
 ```powershell
-git clone -b dev/v3.9 "<仓库地址>" sky-rag
+git clone -b dev/term-map "<仓库地址>" sky-rag
 Set-Location sky-rag
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -43,7 +43,7 @@ cmd /d /c start.bat
 ## 三、Linux
 
 ```bash
-git clone -b dev/v3.9 "<仓库地址>" sky-rag && cd sky-rag
+git clone -b dev/term-map "<仓库地址>" sky-rag && cd sky-rag
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 cp .env.example .env
