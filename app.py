@@ -4646,21 +4646,24 @@ def page_term_map():
             ' { margin-bottom: 0; }'
             '[class*="st-key-term_map_list"] button { padding: 0.15rem 0.5rem; min-height: 0;'
             ' line-height: 1.25; }'
+            '[class*="st-key-term_map_head"] { margin-bottom: 0.7rem; }'
             '</style>', unsafe_allow_html=True)
         with st.container(key="term_map_list"):
             if can_edit:
                 TERM_COLS = [1.2, 1.9, 1.6, 0.9, 0.8, 0.55, 1.4, 0.75, 0.8, 0.75]
             else:
                 TERM_COLS = [1.2, 1.9, 1.6, 0.9, 0.8, 0.55, 2.8]
-            head = st.columns(TERM_COLS)
-            head_keys = ["termmgr.col.code", "termmgr.col.term", "termmgr.col.aliases",
-                         "termmgr.col.category", "termmgr.col.status", "termmgr.col.sensitive",
-                         "termmgr.col.note"]
-            for col, key in zip(head, head_keys):
-                col.markdown(f"**{t(key)}**")
-            if can_edit:
-                # 「操作」对准第一个按钮列（编辑），三个按钮各占一列、表头与内容同列对齐
-                head[7].markdown(f"**{t('termmgr.col.actions')}**")
+            # 表头独立容器：与第一行数据之间留出呼吸间距（行间紧凑不受影响）
+            with st.container(key="term_map_head"):
+                head = st.columns(TERM_COLS)
+                head_keys = ["termmgr.col.code", "termmgr.col.term", "termmgr.col.aliases",
+                             "termmgr.col.category", "termmgr.col.status", "termmgr.col.sensitive",
+                             "termmgr.col.note"]
+                for col, key in zip(head, head_keys):
+                    col.markdown(f"**{t(key)}**")
+                if can_edit:
+                    # 「操作」对准第一个按钮列（编辑），三个按钮各占一列、表头与内容同列对齐
+                    head[7].markdown(f"**{t('termmgr.col.actions')}**")
             for entry in page_entries:
                 with st.container(key=f"term_row_{entry['id']}"):
                     row = st.columns(TERM_COLS)
