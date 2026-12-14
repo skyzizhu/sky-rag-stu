@@ -4685,11 +4685,7 @@ def page_term_map():
                         st.session_state["term_delete_request"] = entry
                         st.rerun()
 
-    # ⑤ 分页控件：在列表下方（每页 20 条，搜索过滤后仍适用，页码越界自动收敛）
-    PAGE_SIZE = 20
-    total_pages = max(1, (len(folded_entries) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page_no = max(1, min(int(st.session_state.get("term_map_page", 1)), total_pages))
-    st.session_state["term_map_page"] = page_no
+    # ⑤ 分页控件：在列表下方（页码已在上方计算并收敛）
     if total_pages > 1:
         pager = st.columns([1, 2.4, 1])
         if pager[0].button(t("termmgr.page.prev"), key="term_page_prev",
