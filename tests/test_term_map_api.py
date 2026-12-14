@@ -150,6 +150,18 @@ class TermMapApiTests(TempAuthDB):
             front_auth=self.alice_cookie, sensitive_outbound=False))
         self.assertFalse(term_map_store.get_sensitive_outbound())
 
+    def test_quoted_browser_cookie_accepted(self):
+        """回归（2026-12-14 用户实测 401）：登录端写入浏览器的是 quote 后的值
+        （值含「|」→ %7C），接口校验必须 unquote 还原后再验签。"""
+        from urllib.parse import quote
+
+        quoted = quote(self.alice_cookie, safe="")
+        resp = admin_app.api_term_map_list(request=None, front_auth=quoted)
+        self.assertEqual(_status(resp), 200)
+        resp = admin_app.api_term_map_create(request=None, body=admin_app.TermMapEntryBody(
+            front_auth=quoted, code="E项目", term="引用形态Cookie项目"))
+        self.assertEqual(_status(resp), 200)
+
 
 if __name__ == "__main__":
     unittest.main()

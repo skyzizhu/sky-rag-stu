@@ -23,7 +23,7 @@ from datetime import datetime
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 
 import sqlite3
 import tempfile
@@ -1652,7 +1652,8 @@ def api_self_profile(body: SelfProfileBody, request: Request):
     username = (body.username or "").strip()
     cookie_value = body.front_auth or (request.cookies.get("front_auth", "")
                                        if request is not None else "")
-    verified = auth_db.verify_session_cookie(cookie_value)
+    # 登录端写入浏览器的是 quote 后的值（值含「|」分隔符），读取端 unquote 还原后再验签
+    verified = auth_db.verify_session_cookie(unquote(cookie_value))
     if not verified or verified != username:
         auth_db.log_auth_event("update_profile", username or "?", success=False,
                                detail="登录态缺失或与账户不匹配", entry="web",
@@ -1701,10 +1702,14 @@ def _term_map_viewer(front_auth: str, request):
     """验证 front_auth 登录态；返回 (user, None) 或 (None, 401 响应)。
 
     与 /auth/profile 同一凭证边界：username 必须与 Cookie 匹配（Cookie 浏览器
-    直连时读，经 Streamlit 转发时由服务端附带）。
+    直连时读，经 Streamlit 转发时由服务端附带）。登录端写入浏览器的是 quote
+    后的值（值含「|」分隔符，quote 转纯 ASCII），读取端必须 unquote 还原后再
+    验签——与前台登录恢复（try_restore_session）同一处理。
     """
+    from urllib.parse import unquote
+
     cookie = front_auth or (request.cookies.get("front_auth", "") if request is not None else "")
-    verified = auth_db.verify_session_cookie(cookie)
+    verified = auth_db.verify_session_cookie(unquote(cookie))
     if not verified:
         return None, JSONResponse({"ok": False, "detail": "登录态已失效，请重新登录"}, status_code=401)
     user = auth_db.get_user(verified)
