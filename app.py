@@ -4628,11 +4628,11 @@ def page_term_map():
         head_keys = ["termmgr.col.code", "termmgr.col.term", "termmgr.col.aliases",
                      "termmgr.col.category", "termmgr.col.status", "termmgr.col.sensitive",
                      "termmgr.col.note"]
-        for col, key in zip(head, head_keys):
-            col.markdown(f"**{t(key)}**")
-        if can_edit:
-            head[6].markdown(f"**{t('termmgr.col.note')}**　　**{t('termmgr.col.actions')}**",
-                             unsafe_allow_html=True)
+        for i, (col, key) in enumerate(zip(head, head_keys)):
+            label = f"**{t(key)}**"
+            if can_edit and i == 6:  # 「备注」列头右侧并排写出「操作」——同一列单行
+                label += f"　　**{t('termmgr.col.actions')}**"
+            col.markdown(label, unsafe_allow_html=True)
         for entry in folded_entries:
             with st.container(key=f"term_row_{entry['id']}"):
                 row = st.columns(TERM_COLS)
