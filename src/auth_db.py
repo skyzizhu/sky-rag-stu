@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS admins (
     status TEXT NOT NULL DEFAULT 'active',
     real_name TEXT NOT NULL DEFAULT '',
     note TEXT NOT NULL DEFAULT '',
+    session_token TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS users (
@@ -331,6 +332,11 @@ def init_db() -> None:
         tm_cols = {r["name"] for r in conn.execute("PRAGMA table_info(term_map)")}
         if tm_cols and "sensitive" not in tm_cols:
             conn.execute("ALTER TABLE term_map ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0")
+        # V3.9.2 管理员单设备会话：admins 补 session_token 列（每次登录轮换，
+        # Cookie 签名绑定该令牌——新登录后旧设备的 Cookie 验签失败即被挤下线）
+        admin_cols = {r["name"] for r in conn.execute("PRAGMA table_info(admins)")}
+        if admin_cols and "session_token" not in admin_cols:
+            conn.execute("ALTER TABLE admins ADD COLUMN session_token TEXT NOT NULL DEFAULT ''")
         ensure_ingest_log_schema(conn)
         _init_department_permissions(conn)
         # Add optional diagnostics to existing logs without rewriting old rows.
@@ -842,6 +848,21 @@ def get_admin(username: str) -> dict | None:
         row = conn.execute("SELECT * FROM admins WHERE username=?",
                            ((username or "").strip(),)).fetchone()
     return _admin_info(row) if row else None
+
+
+# ---------------- 管理员单设备会话（令牌轮换：新登录挤掉旧设备）----------------
+def get_admin_session_token(username: str) -> str:
+    with _connect() as conn:
+        row = conn.execute("SELECT session_token FROM admins WHERE username=?",
+                           ((username or "").strip(),)).fetchone()
+    return (row["session_token"] or "") if row else ""
+
+
+def set_admin_session_token(username: str, token: str) -> None:
+    """登记该管理员当前唯一的会话令牌；登录时调用（轮换即挤掉旧设备）。"""
+    with _connect() as conn:
+        conn.execute("UPDATE admins SET session_token=? WHERE username=?",
+                     (token, (username or "").strip()))
 
 
 def get_admin_by_id(admin_id: int) -> dict | None:

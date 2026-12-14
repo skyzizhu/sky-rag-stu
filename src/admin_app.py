@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import logging
 import os
+import secrets
 import sys
 import time
 from datetime import datetime
@@ -137,33 +138,33 @@ def _sign(payload: str) -> str:
                     auth_db.hashlib.sha256).hexdigest()
 
 
-def _make_cookie(username: str) -> str:
-    """管理后台会话 Cookie（7 天）。"""
+def _make_cookie(username: str, token: str) -> str:
+    """管理后台会话 Cookie（7 天）。签名绑定服务端令牌：登录时轮换令牌，
+    旧设备 Cookie 验签失败即被挤下线（单设备在线）。"""
     expires = str(int(time.time()) + _SESSION_TTL)
-    return f"{expires}|{username}|{_sign(f'admin|{expires}|{username}')}"
-
-
-def _read_cookie(value: str | None) -> str | None:
-    if not value:
-        return None
-    parts = value.split("|")
-    if len(parts) != 3:
-        return None
-    expires, username, sig = parts
-    if not hmac.compare_digest(_sign(f"admin|{expires}|{username}"), sig):
-        return None
-    if int(expires) < int(time.time()):
-        return None
-    return username
+    return f"{expires}|{username}|{_sign(f'admin|{expires}|{username}|{token}')}"
 
 
 def current_admin(request: Request) -> dict | None:
-    """从 Cookie 解析当前管理员（查 admins 表）；未登录/已停用返回 None。"""
-    username = _read_cookie(request.cookies.get(_SESSION_COOKIE))
-    if not username:
+    """从 Cookie 解析当前管理员（查 admins 表）；未登录/已停用/令牌过期返回 None。
+
+    单设备会话：Cookie 签名绑定 admins.session_token（每次登录轮换）——
+    另一台设备重新登录后，本设备的 Cookie 与库中令牌不再匹配，即被挤下线。
+    """
+    raw = request.cookies.get(_SESSION_COOKIE)
+    if not raw:
+        return None
+    parts = raw.split("|")
+    if len(parts) != 3:
+        return None
+    expires, username, sig = parts
+    if not username or not expires.isdigit() or int(expires) < int(time.time()):
         return None
     admin = auth_db.get_admin(username)
     if admin is None or admin["status"] != "active":
+        return None
+    expected = _sign(f"admin|{expires}|{username}|{auth_db.get_admin_session_token(username)}")
+    if not hmac.compare_digest(expected, sig):
         return None
     return admin
 
@@ -241,8 +242,11 @@ async def login_action(request: Request):
                                           {"err": err or "登录失败", "msg": ""},
                                           status_code=401)
     _log_from_admin(request, "login", info["username"], success=True)
+    # 单设备会话：每次登录轮换服务端令牌——旧设备的 Cookie 与新令牌不再匹配即失效
+    session_token = secrets.token_hex(16)
+    auth_db.set_admin_session_token(info["username"], session_token)
     resp = RedirectResponse("/admin", status_code=303)
-    resp.set_cookie(_SESSION_COOKIE, _make_cookie(info["username"]),
+    resp.set_cookie(_SESSION_COOKIE, _make_cookie(info["username"], session_token),
                     httponly=True, samesite="lax")
     return resp
 
@@ -278,8 +282,10 @@ async def bootstrap_admin_action(request: Request):
                            user_agent=request.headers.get("user-agent", ""),
                            accept_language=request.headers.get("accept-language", ""))
     _log_from_admin(request, "login", admin["username"])
+    session_token = secrets.token_hex(16)
+    auth_db.set_admin_session_token(admin["username"], session_token)
     resp = JSONResponse({"ok": True})
-    resp.set_cookie(_SESSION_COOKIE, _make_cookie(admin["username"]),
+    resp.set_cookie(_SESSION_COOKIE, _make_cookie(admin["username"], session_token),
                     httponly=True, samesite="lax")
     return resp
 
