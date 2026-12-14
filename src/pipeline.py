@@ -1999,7 +1999,10 @@ def query_evidence(
         enum_truncated |= len(selected) < len(reps)
         expanded, expansion_truncated = expand_documents(
             get_vector_store(), selected, result.retrieved, result.filters, cfg.enum_doc_cards)
-        if use_llm and cfg.enum_stage2_enabled and route == "document":
+        if use_llm and cfg.enum_stage2_enabled:
+            # 命中优先读取对两条路线都生效：跨文档列举预算同样紧张（2026-12-14 实测：
+            # 大文档库默认预算一轮只能读 40~50 张卡），先读检索已命中的卡片能明显
+            # 提高预算内的记录覆盖（功能模块题 4 条 → 10~12 条且更省调用）。
             result.enumeration_read_priority = document_read_priority(result.retrieved, expanded, cfg.enum_page_cards)
         recalled_ids = {hit.metadata.get("chunk_id") for hit in result.retrieved}
         enumerated_additions = sum(hit.metadata.get("chunk_id") not in recalled_ids for hit in expanded)
@@ -2792,7 +2795,7 @@ def answer_stream(
             get_llm_client(), cfg, evidence_meta["route"], on_progress=_p,
             conversation_context=memory_text + "\n" + json.dumps(history or [], ensure_ascii=False),
             intent=evidence_meta.get("intent", ""),
-            read_priority=result.enumeration_read_priority if evidence_meta["route"] == "document" else None)
+            read_priority=result.enumeration_read_priority)
         for index, usage in enumerate(outcome.calls, 1):
             record_stage_usage(result, f"enumeration_{index}", usage)
         result.elapsed["enumeration"] = outcome.stats["elapsed"]

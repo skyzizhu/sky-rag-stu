@@ -112,6 +112,24 @@ class EnumerationRouteTests(IngestHarness):
         self.assertIn('必须提示可能遗漏', prompt[0]['content'])
         self.assertIn('不得宣称', prompt[0]['content'])
 
+    def test_cross_document_also_builds_hit_first_read_priority(self):
+        """2026-12-14：命中优先读取从单文档路线推广到跨文档路线——大文档库里跨文档
+        列举的预算同样只能读一小部分卡片（实测一轮 40~50 张），先读检索已命中的
+        卡片才能提高预算内的记录覆盖（功能模块题 4 条 → 10~12 条且更省调用）。"""
+        for i in range(2):
+            self.ingest([self.write_note(
+                f'项目{i}使用RAG。' + f'补充细节{i}若干，用于撑大文档卡片数量便于分页读取。' * 260,
+                f'project{i}.md')])
+        def rank(question, items, top_k, **kwargs):
+            return RerankOutcome(items=list(items), ok=True)
+        with mock.patch('src.pipeline.rerank_items', side_effect=rank), \
+             mock.patch('src.pipeline.get_llm_client'):
+            result, meta = self.evidence('哪些项目用过RAG', top_k=1, use_llm=True)
+        self.assertEqual(meta['route'], 'cross_document')
+        self.assertTrue(result.enumeration_read_priority, '跨文档路线也应构建命中优先读取表')
+        for ids in result.enumeration_read_priority.values():
+            self.assertTrue(ids)
+
     def test_local_evidence_rerank_never_calls_cloud(self):
         self.ingest([self.write_note('RAG项目')])
         def local(question, items, top_k, cfg):

@@ -140,7 +140,7 @@ class AppConfig:
     enum_max_cards: int = field(default_factory=lambda: max(1, _env_int("ENUM_MAX_CARDS", 240)))
     enum_max_documents: int = field(default_factory=lambda: max(1, _env_int("ENUM_MAX_DOCUMENTS", 24)))
     enum_max_items: int = field(default_factory=lambda: max(1, _env_int("ENUM_MAX_ITEMS", 120)))
-    enum_output_tokens: int = field(default_factory=lambda: max(128, _env_int("ENUM_OUTPUT_TOKENS", 2048)))
+    enum_output_tokens: int = field(default_factory=lambda: max(128, _env_int("ENUM_OUTPUT_TOKENS", 3072)))
 
     # 单会话历史预算，独立于检索资料上下文；摘要每达到一批新增旧消息才压缩一次。
     chat_context_max_tokens: int = field(default_factory=lambda: max(512, _env_int("CHAT_CONTEXT_MAX_TOKENS", 6000)))
