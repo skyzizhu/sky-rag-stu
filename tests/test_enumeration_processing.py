@@ -123,36 +123,13 @@ class EnumerationProcessingTests(IngestHarness):
         fragments = [{'source_id': 'a', 'text': '项目甲 PRJ-101 使用RAG。', 'metadata': {}}]
         base = {'name': '项目甲', 'identity': 'FAKE-999',
                 'evidence': [{'source_id': 'a', 'quote': '项目甲 PRJ-101 使用RAG。'}]}
-        valid, rejected, list_splits = validated_records({'items': [base,
+        valid, rejected = validated_records({'items': [base,
             {**base, 'name': '项目乙'},
             {**base, 'evidence': [{'source_id': 'fake', 'quote': '项目甲'}]},
             {**base, 'evidence': [{'source_id': 'a', 'quote': '项目甲没有使用RAG'}]}]}, fragments)
         self.assertEqual(rejected, 3)
-        self.assertEqual(list_splits, 0)
         self.assertEqual(len(valid), 1)
         self.assertEqual(valid[0]['identity'], '')
-
-    def test_list_sentence_split_into_items_is_dropped(self):
-        """一句话要素清单被拆成多条同名证据记录 → 整组剔除（2026-12-14 实测缺陷）。"""
-        quote = '陌拜—客户，sm问题，项目类型、项目经费和领域、招采阶段、评分办法、沟通话术等。'
-        fragments = [{'source_id': 'a', 'text': f'项目要点：{quote}', 'metadata': {}}]
-        items = [{'name': name,
-                  'evidence': [{'source_id': 'a', 'quote': quote}]}
-                 for name in ('陌拜—客户', 'sm问题', '项目类型', '招采阶段', '评分办法')]
-        valid, rejected, list_splits = validated_records({'items': items}, fragments)
-        self.assertEqual(list_splits, 5)
-        self.assertEqual(rejected, 5)
-        self.assertEqual(valid, [])
-
-    def test_two_records_sharing_a_quote_survive(self):
-        """两条记录引用同一原文（少于阈值 3 条）不剔除——同句多事实是合法提取。"""
-        quote = '项目甲预算100万元，工期6个月。'
-        fragments = [{'source_id': 'a', 'text': quote, 'metadata': {}}]
-        items = [{'name': name, 'evidence': [{'source_id': 'a', 'quote': quote}]}
-                 for name in ('预算', '工期')]
-        valid, rejected, list_splits = validated_records({'items': items}, fragments)
-        self.assertEqual(list_splits, 0)
-        self.assertEqual(len(valid), 2)
 
     def test_followup_finds_a_previously_unseen_project(self):
         first = self.note('项目甲 PRJ-101 使用RAG完成检索。')
@@ -240,14 +217,14 @@ class EnumerationProcessingTests(IngestHarness):
             {'name': name, 'evidence': [{'source_id': fragment['source_id'], 'quote': fragment['text']}]}
             for name, fragment in zip(('X-1000', 'x‑1000', 'X-2000'), fragments)
         ]}
-        parsed, rejected, _ = validated_records(raw, fragments, model_codes=True)
+        parsed, rejected = validated_records(raw, fragments, model_codes=True)
         self.assertEqual(rejected, 0)
         merged = []
         for record in parsed:
             merge_record(merged, record)
         self.assertEqual([r['identity'] for r in merged], ['x-1000', 'x-2000'])
         self.assertEqual([e['source_id'] for e in merged[0]['evidence']], ['a', 'b'])
-        plain, _, _ = validated_records(raw, fragments)
+        plain, _ = validated_records(raw, fragments)
         self.assertFalse(plain[0]['identity'])
 
     def test_card_and_document_budgets(self):

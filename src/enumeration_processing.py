@@ -19,9 +19,6 @@ payload 里的 target_intent 是对原始问题所指类别的理解锚点：判
 只提取真正符合原始问题（含否定、日期、主体限制）的条目。没有匹配条目时 items=[]，绝不为了输出而降低标准。
 仅输出 JSON 对象：{"items":[{"name":"原文中的条目名称","evidence":[{"source_id":"提供的编号","quote":"该资料中支持条目符合原始问题的原文"}],"identity":"可选的原文唯一项目/实体编号"}]}。
 name 必须来自所引资料的正文或章节名；quote 必须逐字引用同一个 source_id 的正文，不能编造、改写或仅引用无关名称。
-quote 必须是直接支持该条目本身内容的原文片段；同一段原文不得作为多条条目的证据。
-资料里只有条目名称的清单句（如「A、B、C、D 等」）而没有各自的说明时，不要把清单拆成多条条目——
-清单句说明不了任何条目的内容，此时不输出这些条目（宁可少报，不虚报）。
 identity 仅在原文明确出现可区分实体的唯一编号（如 PRJ-123）时填写；禁止自行生成编号或拿通用名作编号。
 同名但无法确认相同的条目分别保留。每个条目最多引用三段原文，quote 每段最多 500 字。'''
 
@@ -183,28 +180,6 @@ def batches(fragments, limit, max_materials):
         yield batch
 
 
-def _drop_list_split_records(records):
-    """同一句原文被拆成多条记录的退化提取：整组剔除（宁可少报，不虚报）。
-
-    判定：≥3 条记录引用完全相同的证据原文，且每条记录的名称都是该原文的
-    子串——说明原文只是一句要素/名称清单，被模型硬拆成了逐条记录
-    （2026-12-14 实测：一句备注被拆 8 条、内容完全相同）。被剔除的条目
-    计入 rejected，数量单独返回供结果说明展示。
-    """
-    groups: dict[str, list] = {}
-    for record in records:
-        quote = normalized(record['evidence'][0]['quote'])
-        groups.setdefault(quote, []).append(record)
-    dropped_ids = set()
-    for quote, group in groups.items():
-        if len(group) >= 3 and all(normalized(r['name']) in quote for r in group):
-            dropped_ids.update(id(r) for r in group)
-    if not dropped_ids:
-        return records, 0
-    kept = [r for r in records if id(r) not in dropped_ids]
-    return kept, len(records) - len(kept)
-
-
 def validated_records(data, fragments, *, model_codes=False):
     items = data.get('items')
     if not isinstance(items, list):
@@ -250,9 +225,7 @@ def validated_records(data, fragments, *, model_codes=False):
                 if any(code in _MODEL_CODE.findall(_code_text(e['quote'])) for e in valid):
                     identity = code
         records.append({'name': name, 'identity': identity, 'evidence': valid})
-    records, list_splits = _drop_list_split_records(records)
-    rejected += list_splits
-    return records, rejected, list_splits
+    return records, rejected
 
 
 def merge_record(records, record):
@@ -344,7 +317,7 @@ def process_enumeration(question, initial_documents, candidate_keys, filters, st
     state = outcome.stats
     state.update(rounds=0, queries=0, batches=0, valid_batches=0, split_batches=0, cards_read=0,
                  rejected_items=0, errors=0, document_budget_hit=False, card_budget_hit=False, selection_truncated=False,
-                 list_splits=0, verify_removed=0, verify_checked=0, verify_error=False,
+                 verify_removed=0, verify_checked=0, verify_error=False,
                  verify_status='not_needed' if cfg.enum_verify_enabled else 'disabled')
     stop_reason = 'document_read'
     model_codes = bool(re.search(r'型号|型號|\bsku\b', question, re.I))
@@ -414,7 +387,7 @@ def process_enumeration(question, initial_documents, candidate_keys, filters, st
         try:
             raw, _ = budget.chat([{'role': 'system', 'content': EXTRACTION_PROMPT},
                                   {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}])
-            parsed, rejected, list_splits = validated_records(parse_object(raw), batch, model_codes=model_codes)
+            parsed, rejected = validated_records(parse_object(raw), batch, model_codes=model_codes)
         except (OutputLimitExceeded, json.JSONDecodeError) as exc:
             if len(batch) == 1:
                 state['errors'] += 1
@@ -427,7 +400,6 @@ def process_enumeration(question, initial_documents, candidate_keys, filters, st
             return
         state['valid_batches'] += 1
         state['rejected_items'] += rejected
-        state['list_splits'] = state.get('list_splits', 0) + list_splits
         processed_docs.update((f['metadata'].get('document_id'), f['metadata'].get('version'))
                               for f in batch if f['metadata'].get('document_id'))
         seen_docs.update(processed_docs)
@@ -611,13 +583,6 @@ def render_records(outcome, language="zh-CN", *, coverage="unknown", inventory_h
         lines.append(f"{i}. **{name}**：{quote} {refs}")
     lines.append(scope.format(d=stats['processed_documents'], c=stats['cards_read'],
                               b=stats['valid_batches'], r=stats['rounds']))
-    if stats.get('list_splits'):
-        lines.append({
-            'zh-CN': f"已剔除 {stats['list_splits']} 条清单拆条记录（同一句原文被多条条目重复引用）。",
-            'zh-TW': f"已剔除 {stats['list_splits']} 條清單拆條記錄（同一句原文被多條條目重複引用）。",
-            'en': f"Removed {stats['list_splits']} list-split records (the same sentence was cited by multiple items).",
-            'ja': f"リスト文を複数項目に分割した {stats['list_splits']} 件の記録を削除しました（同一原文の重複引用）。",
-        }.get(language, f"Removed {stats['list_splits']} list-split records."))
     reason = stop_reason_text(stats['stop_reason'], language)
     lines.append(f"{stopped}：{reason}。{caveat}")
     if inventory_hint and stats['stop_reason'].endswith('budget'):
