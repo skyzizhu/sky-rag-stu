@@ -4623,25 +4623,7 @@ def page_term_map():
                 if not (settings.get("sensitive_outbound")):
                     st.caption(t("termmgr.import.switch_hint"))
 
-    # ④ 列表分页：每页 20 条（搜索过滤后仍适用，页码越界自动收敛）
-    PAGE_SIZE = 20
-    total_pages = max(1, (len(folded_entries) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page_no = max(1, min(int(st.session_state.get("term_map_page", 1)), total_pages))
-    st.session_state["term_map_page"] = page_no
-    if total_pages > 1:
-        pager = st.columns([1, 2.4, 1])
-        if pager[0].button(t("termmgr.page.prev"), key="term_page_prev",
-                           disabled=page_no <= 1, width="stretch"):
-            st.session_state["term_map_page"] = page_no - 1
-            st.rerun()
-        pager[1].caption(t("termmgr.page.info", page=page_no, total=total_pages,
-                           count=len(folded_entries)))
-        if pager[2].button(t("termmgr.page.next"), key="term_page_next",
-                           disabled=page_no >= total_pages, width="stretch"):
-            st.session_state["term_map_page"] = page_no + 1
-            st.rerun()
-
-    # ⑤ 词条表：代号/全称/别名/类别/状态/敏感/备注 + 行内操作
+    # ④ 词条表：代号/全称/别名/类别/状态/敏感/备注 + 行内操作；分页控件在列表下方
     page_entries = folded_entries[(page_no - 1) * PAGE_SIZE: page_no * PAGE_SIZE]
     if not page_entries:
         st.info(t("termmgr.empty"))
@@ -4698,6 +4680,24 @@ def page_term_map():
                                      width="stretch"):
                         st.session_state["term_delete_request"] = entry
                         st.rerun()
+
+    # ⑤ 分页控件：在列表下方（每页 20 条，搜索过滤后仍适用，页码越界自动收敛）
+    PAGE_SIZE = 20
+    total_pages = max(1, (len(folded_entries) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page_no = max(1, min(int(st.session_state.get("term_map_page", 1)), total_pages))
+    st.session_state["term_map_page"] = page_no
+    if total_pages > 1:
+        pager = st.columns([1, 2.4, 1])
+        if pager[0].button(t("termmgr.page.prev"), key="term_page_prev",
+                           disabled=page_no <= 1, width="stretch"):
+            st.session_state["term_map_page"] = page_no - 1
+            st.rerun()
+        pager[1].caption(t("termmgr.page.info", page=page_no, total=total_pages,
+                           count=len(folded_entries)))
+        if pager[2].button(t("termmgr.page.next"), key="term_page_next",
+                           disabled=page_no >= total_pages, width="stretch"):
+            st.session_state["term_map_page"] = page_no + 1
+            st.rerun()
 
     if st.session_state.pop("term_add_open", None):
         term_add_dialog()
