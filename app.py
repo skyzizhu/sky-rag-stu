@@ -2512,6 +2512,22 @@ def page_chat():
                     {"role": "assistant",
                      "content": partial + t("chat.unexpected", err=f"{type(exc).__name__}: {exc}")})
                 _save_current_chat()
+            except BaseException:
+                # V3.9.2 打断保底：回答流式期间点击「退出」（或其他控件/切页）会立刻重启
+                # 页面脚本，旧线程在下一次 st.* 处被打断——半截回答不能就此消失。
+                # 在线程终止前把已生成内容落袋（含中断标注），随后原样上抛交还 Streamlit；
+                # 取消退出弹框或切回页面后，用户仍能看到已生成的部分并决定是否重新提问。
+                # 成功路径末尾的 st.rerun() 也抛同类异常——那时答案已落袋，跳过避免重复追加。
+                partial = full_text.strip()
+                last_msg = st.session_state.messages[-1] if st.session_state.messages else None
+                already_saved = bool(last_msg and last_msg.get("role") == "assistant")
+                if partial and not already_saved:
+                    st.session_state.messages.append(
+                        {"role": "assistant",
+                         "content": format_answer_markdown(partial) + f"\n\n> ⚠️ {t('chat.interrupted')}",
+                         "created_at": datetime.now().isoformat(timespec="seconds")})
+                    _save_current_chat()
+                raise
 
     # 嵌套在普通容器中，避免 Streamlit 的底部聊天容器在 Expander 展开时强制滚到底部。
     # CSS 仍将该容器固定在页面底部，交互与原聊天输入框一致。
