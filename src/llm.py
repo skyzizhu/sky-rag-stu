@@ -176,6 +176,27 @@ class LLMClient:
             kwargs.pop("stream_options", None)
             return client.chat.completions.create(**kwargs)
 
+    def _translate_with_terms(self, exc: Exception) -> LLMError:
+        """翻译错误；疑似敏感内容拦截时，附上本次发送内容中「未替换」的映射词。
+
+        V3.9.2：出网替换只作用于标记了敏感词的条目——若云端仍因内容拦截，
+        最可能的原因是资料里还有没标敏感的映射词；把它们列出来，管理员到
+        映射表页标记并打开总开关即可，不用逐个排查。
+        """
+        translated = self._translate_error(exc)
+        try:
+            if _POLICY_HINT_RE.search(str(exc)):
+                from src import term_map  # 局部引入，与 _create 同一耦合策略
+
+                found = term_map.last_outbound_unflagged()
+                if found:
+                    translated = LLMError(
+                        f"{translated} 本次发送的内容中出现映射词：{'、'.join(found[:5])}"
+                        "——可在「映射表」页标记为敏感词并打开总开关后重试。")
+        except Exception:
+            pass
+        return translated
+
     def chat(self, messages: list[dict], usage_out: dict | None = None, *,
              timeout: float | None = None, max_tokens: int | None = None,
              temperature: float | None = None) -> tuple[str, float]:
@@ -190,7 +211,7 @@ class LLMClient:
             response = self._create(messages, timeout=timeout, max_tokens=max_tokens,
                                     temperature=temperature)
         except Exception as exc:
-            raise self._translate_error(exc) from exc
+            raise self._translate_with_terms(exc) from exc
 
         elapsed = time.time() - start
         answer = self._clean_think_tags(response.choices[0].message.content or "")
@@ -251,7 +272,7 @@ class LLMClient:
                     acc_text += answer
                     yield answer
         except Exception as exc:
-            raise self._translate_error(exc) from exc
+            raise self._translate_with_terms(exc) from exc
         finally:
             if usage_out is not None:
                 usage_out.update(captured or _estimate_usage(messages, acc_text))

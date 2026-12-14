@@ -94,7 +94,7 @@ QU_SYSTEM_PROMPT = """你是个人知识库的「检索查询理解器」。任�
 
 QU_USER_PROMPT_TEMPLATE = """【当前时间】{current_time}
 【知识库知识板块枚举】{domains}
-{history_section}【用户原始问题】{question}
+{history_section}{term_glossary}【用户原始问题】{question}
 
 请按系统要求输出 JSON。"""
 
@@ -194,11 +194,14 @@ def understand_query(
     config: AppConfig | None = None,
     history: list[dict] | None = None,
     conversation_context: str = "",
+    term_glossary: str = "",
 ) -> QueryUnderstanding:
     """执行 Query 理解/改写。任何失败都会回退为原始问题，不会抛出异常。
 
     history: [{"role": "user"/"assistant", "content": "..."}] 最近对话，
     帮助 LLM 解析代词（"它多少钱"→"Qdrant 的价格"），不增加 LLM 调用次数。
+    term_glossary: 术语对照块（【术语对照】…\n，空串=不加）——用户用了代号时
+    让 LLM 知道代号与全称的对应关系；映射词不在问题里时为空，提示词不变。
     """
     cfg = config or get_config()
     llm = llm or LLMClient(cfg)
@@ -217,6 +220,7 @@ def understand_query(
         question=question,
         current_time=datetime.now().strftime("%Y-%m-%d %H:%M %A"),
         history_section=history_section,
+        term_glossary=term_glossary,
         domains=" / ".join(domain_codes()),  # 只给编号，显示名称不进提示词
     )
     messages = [

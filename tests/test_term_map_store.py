@@ -100,6 +100,38 @@ class TermMapStoreTests(TempAuthDB):
         self.assertEqual(summary["added"], 0)
         self.assertEqual(len(summary["skipped"]), 1)
 
+    # ---- 敏感词标记与总开关 ----
+    def test_sensitive_flag_roundtrip(self):
+        entry, _ = term_map_store.create_entry("J委", "军委", sensitive=True, actor="tester")
+        self.assertTrue(entry["sensitive"])
+        self.assertFalse(self.entry["sensitive"])
+        updated, _ = term_map_store.update_entry(self.entry["id"], code="A项目",
+                                                 term="凤凰项目", sensitive=True,
+                                                 expected_revision=self.entry["revision"],
+                                                 actor="tester")
+        self.assertTrue(updated["sensitive"])
+
+    def test_sensitive_import_column(self):
+        summary = term_map_store.import_entries([
+            {"code": "QB", "term": "情报", "sensitive": "是"},
+            {"code": "DK", "term": "低空", "sensitive": "否"},
+        ], mode="skip", actor="tester")
+        self.assertEqual(summary["added"], 2)
+        by_code = {e["code"]: e for e in term_map_store.list_entries()}
+        self.assertTrue(by_code["QB"]["sensitive"])
+        self.assertFalse(by_code["DK"]["sensitive"])
+
+    def test_master_switch_default_off_and_revision_bump(self):
+        self.assertFalse(term_map_store.get_sensitive_outbound())
+        before = auth_db.retrieval_acl_revision()
+        term_map_store.set_sensitive_outbound(True, actor="tester")
+        self.assertTrue(term_map_store.get_sensitive_outbound())
+        self.assertNotEqual(before, auth_db.retrieval_acl_revision())
+        actions = [log["action"] for log in term_map_store.list_change_logs()]
+        self.assertIn("setting", actions)
+        term_map_store.set_sensitive_outbound(False, actor="tester")
+        self.assertFalse(term_map_store.get_sensitive_outbound())
+
 
 if __name__ == "__main__":
     unittest.main()

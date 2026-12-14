@@ -181,14 +181,14 @@ def _log_qa(question: str, result, top_k: int, elapsed: float,
 
 
 def _term_map_outbound_enabled() -> bool:
-    """MCP 出站代号化是否生效：总开关 + MCP 独立开关同时打开。"""
-    from src.config import get_config
+    """MCP 出站替换是否生效：跟随映射表页的「敏感词出网替换」总开关。
 
-    try:
-        cfg = get_config()
-        return bool(cfg.term_map_enabled and cfg.term_map_mcp_outbound)
-    except Exception:
-        return False
+    只有标记了敏感词的条目会被替换（替换逻辑在 term_map 内部）；
+    总开关关闭时这里直接返回 False，工具返回内容与历史行为一致。
+    """
+    from src import term_map
+
+    return term_map.sensitive_outbound_active()
 
 
 def _outbound_json(text: str) -> str:
@@ -785,11 +785,13 @@ def _tool_get_document_impl(document_ids: list[str], page: int = 1, page_size: i
     if isinstance(document_ids, str):  # 容错：直接调用时允许传单个字符串
         document_ids = [document_ids]
     if section:
-        # V3.9.2 术语映射：Agent 引用的章节名来自出网化结果（代号形式），转回
-        # 全称再去匹配库内原始章节名；传真实章节名时无命中、原样通过。
+        # V3.9.2 术语映射：仅当「敏感词出网替换」总开关打开时，Agent 引用的章节名
+        # 才可能含被替换的代号——转回全称去匹配库内原始章节名；开关关闭时章节名
+        # 本来就是原文，不做转换（否则普通代号会被误改写）。
         from src import term_map
 
-        section = term_map.codes_to_terms(str(section))
+        if term_map.sensitive_outbound_active():
+            section = term_map.codes_to_terms(str(section))
     wanted = [str(d).strip() for d in (document_ids or []) if str(d or "").strip()]
     wanted = list(dict.fromkeys(wanted))[:10]  # 去重，避免同一篇重复返回/重复审计
     if not wanted:

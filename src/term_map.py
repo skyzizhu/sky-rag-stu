@@ -1,15 +1,20 @@
 """术语映射组件（V3.9.2）：代号 ↔ 全称/别名 的查询侧能力，Web 与 MCP 共用。
 
-设计约定（与用户 2026-12-04 的决策一一对应）：
-- 提问原话保存与显示，不在入口替换；真实名称只允许出网前在 LLM 出口统一换成
-  代号（见 llm.LLMClient._create 调 outbound_messages）；
-- 检索在本机做：问题里出现映射词时，把该词条的「另一种写法」追加到检索文本
-  （向量 / BM25 关键词 / 子查询 / 新旧版本分侧），只加不删；
-- 显示还原在 Web 边界（app.py 渲染/落盘前）做，逐条目跟随用户用词：问题里用
-  代号问的条目回答保持代号，用全称/别名问的还原成用户写法，两者都没提的条目
-  ——问题里出现过任何代号就保持代号，否则还原成全称。还原绝不放进 pipeline，
-  否则 MCP 的 knowledge_qa 会拿到全称；
-- 总开关 TERM_MAP_ENABLED=false 或表为空/库不可用时，本模块全部方法原样返回
+设计约定（2026-12-14 用户定稿：质量优先、默认不替换）：
+- 本机检索展开（始终生效）：问题/改写文本里出现映射词时，把该词条的另一种
+  写法（代号↔全称/别名）追加进检索文本（向量 / BM25 关键词 / 子查询 / 新旧
+  版本分侧），两种写法的文档都召回。只加不删，检索器本身不碰。
+- 术语对照提示（始终生效）：对问题（含最近几轮）里出现的条目，在 Query 理解
+  与回答两处提示词里注入「代号 即 全称」对照，并要求沿用用户的叫法——回答
+  用词跟随提问靠提示词，不做事后替换。无映射词时提示词逐字节不变。
+- 出网替换（默认关）：只有「敏感词」标记的条目，且映射表页的「敏感词出网替换」
+  总开关打开时，才在发往云端大模型的唯一出口（llm.LLMClient._create）与 MCP
+  返回内容里把它的全称/别名换成代号；这类条目不进术语对照提示（写了=真实
+  名称出网）。总开关关闭或条目未标记 → 任何词都不替换。
+- 显示还原（只作用于被替换条目）：总开关打开时被替换成代号的词，在 Web 边界
+  按用户问题里的叫法还原显示（用户用代号问就保持代号）；未被替换的条目一律
+  不动。还原绝不放进 pipeline（否则 MCP 会拿到全称）。
+- 总闸 TERM_MAP_ENABLED=false 或表为空/库不可用时，本模块全部方法原样返回
   输入（零行为变化）。
 
 匹配规则：NFKC 归一 + casefold + 去空白/零宽字符后做包含匹配；词条首尾是
@@ -30,6 +35,10 @@ from src.config import get_config
 _IGNORED_CHARS = "\u200b\u200c\u200d\u2060\ufeff\xad"
 
 _AUGMENT_BUDGET = 120  # 追加对照写法的总字符预算，防止极端表把检索词撑爆
+_GLOSSARY_MAX_ENTRIES = 10
+
+# 出网扫描结果（供拒答提示列出「未标记敏感」的映射词）——按线程隔离
+_SCAN = threading.local()
 
 
 # ---------------------------------------------------------------- 归一
@@ -62,6 +71,7 @@ class Entry:
     term: str
     aliases: tuple[str, ...]
     category: str
+    sensitive: bool = False
 
 
 @dataclass(frozen=True)
@@ -82,11 +92,15 @@ class _Hit:
 
 
 class Usage:
-    """问题里出现了哪些词条、各以什么写法出现（显示还原与检索加法的共同输入）。"""
+    """文本里出现了哪些词条、各以什么写法出现（显示还原与检索加法的共同输入）。"""
+
+    forms: dict[int, str]
+    kinds: dict[int, str]
+    has_code: bool
 
     def __init__(self):
-        self.forms: dict[int, str] = {}
-        self.kinds: dict[int, str] = {}
+        self.forms = {}
+        self.kinds = {}
         self.has_code = False
 
     def __bool__(self) -> bool:
@@ -95,10 +109,15 @@ class Usage:
 
 # ---------------------------------------------------------------- 快照
 class Snapshot:
-    """一次编译好的只读映射（按检索版本号缓存，改表自动重载）。"""
+    """一次编译好的只读映射（按检索版本号缓存，改表/拨开关自动重载）。"""
 
-    def __init__(self, entries: list[Entry]):
+    def __init__(self, entries: list[Entry], *, outbound_active: bool = False):
         self.entries = {entry.id: entry for entry in entries}
+        self.outbound_active = outbound_active  # 「敏感词出网替换」总开关
+        self.sensitive_ids = frozenset(e.id for e in entries if e.sensitive)
+        # 实际被替换的条目 = 敏感标记 ∧ 总开关；关闭时没有任何词被替换
+        self.replaced_ids: frozenset[int] = (self.sensitive_ids
+                                             if outbound_active else frozenset())
         variants: list[Variant] = []
         seen: dict[str, Variant] = {}
         for entry in entries:
@@ -160,110 +179,135 @@ class Snapshot:
             return False
         return True
 
-    # —— 出网：全称/别名/代号 → 代号（LLM 出口统一调用）——
-    def to_outbound(self, text: str) -> str:
-        if not self.variants or not text:
-            return text
-        hits = self.find(text)
-        if not hits:
+    @staticmethod
+    def _splice(text: str, replacements: list[tuple[_Hit, str]]) -> str:
+        """按原文区间做无重叠替换（hits 需已按 start 排序且互不重叠）。"""
+        if not replacements:
             return text
         pieces: list[str] = []
         last = 0
-        for hit in hits:
-            pieces.append(text[last:hit.start])
-            pieces.append(hit.variant.entry.code)
-            last = hit.end
-        pieces.append(text[last:])
-        return "".join(pieces)
-
-    def outbound_messages(self, messages: list[dict]) -> list[dict]:
-        """把消息数组里所有文本内容出网化；无命中时原样返回同一对象。"""
-        changed = False
-        out: list[dict] = []
-        for message in messages:
-            content = message.get("content")
-            if isinstance(content, str):
-                replaced = self.to_outbound(content)
-                if replaced != content:
-                    message = {**message, "content": replaced}
-                    changed = True
-            out.append(message)
-        return out if changed else messages
-
-    # —— 用法分析：问题里各词条的写法 ——
-    def usage_for_question(self, question: str) -> Usage:
-        usage = Usage()
-        if self.variants and question:
-            for hit in self.find(question):
-                entry_id = hit.variant.entry.id
-                if entry_id not in usage.forms:
-                    usage.forms[entry_id] = hit.variant.original
-                    usage.kinds[entry_id] = hit.variant.kind
-                    usage.has_code = usage.has_code or hit.variant.kind == "code"
-        return usage
-
-    # —— 显示还原：回答里的代号 → 按用户用词的显示形式（只在 Web 边界调用）——
-    def to_display(self, text: str, usage: Usage | None) -> str:
-        if not self.variants or not text:
-            return text
-        usage = usage or Usage()
-        hits = [hit for hit in self.find(text) if hit.variant.kind == "code"]
-        if not hits:
-            return text
-        decided: dict[int, str | None] = {}
-        for hit in hits:
-            entry_id = hit.variant.entry.id
-            if entry_id in decided:
-                continue
-            kind = usage.kinds.get(entry_id)
-            if kind and kind != "code":
-                decided[entry_id] = usage.forms[entry_id]  # 用户用全称/别名问 → 还原其写法
-            elif not usage.has_code:
-                decided[entry_id] = hit.variant.entry.term  # 全程没提代号 → 还原全称
-            else:
-                decided[entry_id] = None  # 用户用代号问 / 问题里有代号 → 保持代号
-        pieces: list[str] = []
-        last = 0
-        for hit in hits:
-            replacement = decided[hit.variant.entry.id]
-            if not replacement:
-                continue
+        for hit, replacement in replacements:
             pieces.append(text[last:hit.start])
             pieces.append(replacement)
             last = hit.end
-        if not pieces:
-            return text
         pieces.append(text[last:])
         return "".join(pieces)
 
-    def codes_to_terms(self, text: str) -> str:
-        """无条件把代号还原成全称（用于自动打标签等本地产出的回转，无跟随逻辑）。"""
-        if not self.variants or not text:
+    # —— 出网替换：仅「敏感词 ∧ 总开关」条目，全称/别名 → 代号（LLM 出口调用）——
+    def to_outbound(self, text: str) -> str:
+        if not self.replaced_ids or not text:
             return text
-        hits = [hit for hit in self.find(text) if hit.variant.kind == "code"]
+        replacements = [(hit, hit.variant.entry.code) for hit in self.find(text)
+                        if hit.variant.kind in ("term", "alias")
+                        and hit.variant.entry.id in self.replaced_ids]
+        return self._splice(text, replacements)
+
+    def outbound_messages(self, messages: list[dict]) -> list[dict]:
+        """把消息数组里所有文本内容出网化；无替换发生时原样返回同一对象。
+
+        同时记录本次扫描到的「未替换」映射词，供云端拒答时给出可操作的提示。
+        """
+        scan_unflagged: list[str] = []
+        changed = False
+        out: list[dict] = []
+        if messages:
+            usage = self.usage_for_texts(*(str(m.get("content") or "") for m in messages
+                                           if isinstance(m.get("content"), str)))
+            scan_unflagged = [self.entries[eid].code for eid in sorted(usage.forms)
+                              if eid not in self.replaced_ids][:_GLOSSARY_MAX_ENTRIES]
+            for message in messages:
+                content = message.get("content")
+                if isinstance(content, str):
+                    replaced = self.to_outbound(content)
+                    if replaced != content:
+                        message = {**message, "content": replaced}
+                        changed = True
+                out.append(message)
+        _SCAN.unflagged = scan_unflagged
+        return out if changed else messages
+
+    # —— 用法分析：文本里各词条的写法（多段文本取并集，支持追问自包含）——
+    def usage_for_texts(self, *texts: str) -> Usage:
+        usage = Usage()
+        if self.variants:
+            for text in texts:
+                if not text:
+                    continue
+                for hit in self.find(text):
+                    entry_id = hit.variant.entry.id
+                    if entry_id not in usage.forms:
+                        usage.forms[entry_id] = hit.variant.original
+                        usage.kinds[entry_id] = hit.variant.kind
+                        usage.has_code = usage.has_code or hit.variant.kind == "code"
+        return usage
+
+    def usage_for_question(self, question: str) -> Usage:
+        return self.usage_for_texts(question)
+
+    # —— 显示还原：仅被替换条目，按用户问题里的叫法（只在 Web 边界调用）——
+    def to_display(self, text: str, usage: Usage | None) -> str:
+        if not self.replaced_ids or not text:
+            return text
+        usage = usage or Usage()
+        hits = [hit for hit in self.find(text)
+                if hit.variant.kind == "code" and hit.variant.entry.id in self.replaced_ids]
         if not hits:
             return text
-        pieces: list[str] = []
-        last = 0
+        replacements: list[tuple[_Hit, str]] = []
         for hit in hits:
-            pieces.append(text[last:hit.start])
-            pieces.append(hit.variant.entry.term)
-            last = hit.end
-        pieces.append(text[last:])
-        return "".join(pieces)
+            entry_id = hit.variant.entry.id
+            kind = usage.kinds.get(entry_id)
+            if kind and kind != "code":
+                replacements.append((hit, usage.forms[entry_id]))  # 用户用全称/别名问 → 还原其写法
+            # 用户用代号问 / 本轮没提到 → 保持代号（跟随提问，不落盘多余的真实名称）
+        return self._splice(text, replacements)
+
+    def codes_to_terms(self, text: str) -> str:
+        """把被替换条目的代号还原成全称（MCP get_document 章节参数回转用）。"""
+        if not self.replaced_ids or not text:
+            return text
+        replacements = [(hit, hit.variant.entry.term) for hit in self.find(text)
+                        if hit.variant.kind == "code"
+                        and hit.variant.entry.id in self.replaced_ids]
+        return self._splice(text, replacements)
 
     def align_literal(self, value, usage: Usage | None):
-        """把 Query 理解产出的字面值（范围/点名文件）对齐回用户问题里的写法。
+        """把 Query 理解产出的字面值（范围/点名文件）确定性对齐回用户问题里的写法。
 
-        QU 看到的是出网代号形式，其回显的字面值可能是代号——先全部出网化，
-        再按 usage 还原成问题里出现的写法；问题里没有的词条保持代号（随后的
-        「字面值必须出现在原问题」校验会诚实落空，与未识别时的行为一致）。
+        对所有条目生效（安全网，与替换无关）：字面值里的任何写法（代号/全称/
+        别名），只要该条目在问题里以另一种写法出现，就统一换成问题里的写法——
+        确保随后的「字面值必须出现在原问题」校验按用户实际输入判定。
+        问题里没有的词条保持原样（校验诚实落空，与未识别时的行为一致）。
         """
         if not isinstance(value, str) or not value:
             return value
-        return self.to_display(self.to_outbound(value), usage)
+        usage = usage or Usage()
+        replacements = [(hit, usage.forms[hit.variant.entry.id])
+                        for hit in self.find(value)
+                        if usage.forms.get(hit.variant.entry.id)
+                        and usage.forms[hit.variant.entry.id] != hit.variant.original]
+        return self._splice(value, replacements)
 
-    # —— 检索加法：给检索文本补上对照写法（本机，只加不删）——
+    # —— 术语对照：给 QU / 回答提示词的「代号 即 全称」块 ——
+    def glossary_line(self, *texts: str) -> str:
+        """仅含未替换条目（敏感∧开关打开的条目不能写，写了=真实名称出网）。
+
+        返回带【术语对照】标签的完整块（含结尾换行），可直接拼进提示词；
+        无映射词时返回空串——提示词逐字节不变。
+        """
+        usage = self.usage_for_texts(*texts)
+        pairs = []
+        for entry_id in sorted(usage.forms):
+            entry = self.entries.get(entry_id)
+            if entry is None or entry_id in self.replaced_ids:
+                continue
+            pairs.append(f"{entry.code} 即 {entry.term}")
+        if not pairs:
+            return ""
+        return (f"【术语对照】{'；'.join(pairs[:_GLOSSARY_MAX_ENTRIES])}。"
+                "这些代号与名称指同一事物；检索改写与回答时沿用用户问题中的叫法。\n")
+
+    # —— 检索加法：给检索文本补上对照写法（本机，只加不删，始终生效）——
     def augment_query_text(self, text: str, usage: Usage | None) -> str:
         if not self.variants or not usage or not text:
             return text
@@ -324,14 +368,15 @@ class Snapshot:
 
 
 class DisplayRestorer:
-    """流式增量上的显示还原器：feed 吃出网形式的增量，吐出可显示的增量。"""
+    """流式增量上的显示还原器：feed 吃生成增量，吐出可显示的增量。
+
+    只还原被替换条目（敏感词∧总开关）；总开关关闭时产出与输入逐字节一致。
+    """
 
     def __init__(self, snap: Snapshot, usage: Usage | None):
         self._snap = snap
         self._usage = usage
         self._buffer = ""
-        # 任何词条都可能是「被劈开的半个」：最多扣住最长词条长度-1 个字符
-        self._hold = max(1, snap._max_norm_len - 1)
 
     def feed(self, delta: str) -> str:
         if not delta:
@@ -382,9 +427,9 @@ _CACHE_MAX = 4
 def snapshot() -> Snapshot | None:
     """当前生效的映射快照；开关关闭 / 表为空 / 认证库不可用时返回 None（全旁路）。
 
-    缓存键是检索版本号（retrieval_acl_revision）——它同时参与问答缓存键，
-    映射表任何写入都会 touch_retrieval_scope 换新版本号：三个进程的下一次
-    提问自动拿到新映射，无需重启。
+    缓存键是检索版本号（retrieval_acl_revision）——它同时参与问答缓存键，词条
+    编辑与总开关拨动都会 touch_retrieval_scope 换新版本号：三个进程的下一次
+    提问自动拿到新状态，无需重启。
     """
     try:
         if not get_config().term_map_enabled:
@@ -403,11 +448,13 @@ def snapshot() -> Snapshot | None:
     try:
         entries = [Entry(id=int(row["id"]), code=row["code"], term=row["term"],
                          aliases=tuple(row.get("aliases") or []),
-                         category=row.get("category") or "")
+                         category=row.get("category") or "",
+                         sensitive=bool(row.get("sensitive")))
                    for row in term_map_store.list_entries(enabled_only=True)]
+        outbound_active = term_map_store.get_sensitive_outbound()
     except Exception:
-        entries = []
-    snap = Snapshot(entries) if entries else None
+        entries, outbound_active = [], False
+    snap = Snapshot(entries, outbound_active=outbound_active) if entries else None
     with _CACHE_LOCK:
         if len(_CACHE) >= _CACHE_MAX:  # 简单修剪：淘汰最早写入的一个版本号
             del _CACHE[next(iter(_CACHE))]
@@ -422,6 +469,12 @@ def clear_cache() -> None:
 
 
 # ---------------------------------------------------------------- 模块级入口（全部带旁路）
+def sensitive_outbound_active() -> bool:
+    """「敏感词出网替换」总开关是否生效（组件启用 ∧ 表非空 ∧ 开关打开）。"""
+    snap = snapshot()
+    return bool(snap and snap.outbound_active)
+
+
 def to_outbound(text: str) -> str:
     snap = snapshot()
     return snap.to_outbound(text) if snap else text
@@ -435,7 +488,7 @@ def outbound_messages(messages: list[dict]) -> list[dict]:
 def outbound_obj(obj):
     """递归出网化任意 JSON 载荷（MCP 返回内容用）：dict/list 深遍历，字符串替换。
 
-    键名（字段名）不参与转换；数字/布尔/None 原样。无映射时原对象返回。
+    键名（字段名）不参与转换；数字/布尔/None 原样。无替换发生时原对象返回。
     """
     snap = snapshot()
     if snap is None:
@@ -453,13 +506,18 @@ def _outbound_walk(obj, snap: Snapshot):
     return obj
 
 
+def usage_for_texts(*texts: str) -> Usage:
+    snap = snapshot()
+    return snap.usage_for_texts(*texts) if snap else Usage()
+
+
 def usage_for_question(question: str) -> Usage:
     snap = snapshot()
     return snap.usage_for_question(question) if snap else Usage()
 
 
 def to_display(text: str, question: str) -> str:
-    """Web 边界的显示还原：question 用于判定各词条「用户是怎么写的」。"""
+    """Web 边界的显示还原（仅被替换条目）：question 用于判定「用户是怎么写的」。"""
     snap = snapshot()
     if not snap:
         return text
@@ -478,6 +536,14 @@ def align_literal(value, question: str):
     return snap.align_literal(value, snap.usage_for_question(question))
 
 
+def glossary_line(*texts: str) -> str:
+    """术语对照行（给 QU / 回答提示词）；无相关映射词时为空串，提示词不变。"""
+    snap = snapshot()
+    if not snap:
+        return ""
+    return snap.glossary_line(*texts)
+
+
 def display_restorer(question: str):
     snap = snapshot()
     if not snap:
@@ -485,28 +551,28 @@ def display_restorer(question: str):
     return snap.make_restorer(snap.usage_for_question(question))
 
 
-def augment_query_text(text: str, question: str) -> str:
+def augment_query_text(text: str, *bases: str) -> str:
     snap = snapshot()
     if not snap:
         return text
-    return snap.augment_query_text(text, snap.usage_for_question(question))
+    return snap.augment_query_text(text, snap.usage_for_texts(*bases))
 
 
-def augment_keywords(keywords: list[str], question: str) -> list[str]:
+def augment_keywords(keywords: list[str], *bases: str) -> list[str]:
     snap = snapshot()
     if not snap:
         return keywords
-    return snap.augment_keywords(keywords, snap.usage_for_question(question))
+    return snap.augment_keywords(keywords, snap.usage_for_texts(*bases))
 
 
-def augment_each_query(queries: list[str], question: str) -> list[str]:
+def augment_each_query(queries: list[str], *bases: str) -> list[str]:
     snap = snapshot()
     if not snap:
         return queries
-    return snap.augment_each_query(queries, snap.usage_for_question(question))
+    return snap.augment_each_query(queries, snap.usage_for_texts(*bases))
 
 
-def augment_query_understanding(qu, question: str):
+def augment_query_understanding(qu, *bases: str):
     """Query 理解结果就地补全：检索字段加对照写法，字面字段对齐回用户写法。
 
     在 understand_query 返回后、search_query 取 vector_query 之前调用；
@@ -515,7 +581,7 @@ def augment_query_understanding(qu, question: str):
     snap = snapshot()
     if snap is None or qu is None:
         return qu
-    usage = snap.usage_for_question(question)
+    usage = snap.usage_for_texts(*bases)
     if not usage:
         return qu
     qu.vector_query = snap.augment_query_text(qu.vector_query, usage)
@@ -542,3 +608,8 @@ def codes_by_term_index() -> dict[str, list[str]]:
     """NFKC+casefold(全称) → [代号, 别名…]：多轮对话里把「其他写法」等价视作其项目名。"""
     snap = snapshot()
     return snap.codes_by_term if snap else {}
+
+
+def last_outbound_unflagged() -> list[str]:
+    """最近一次出网扫描中「未替换」的映射词代号（云端拒答提示用）。"""
+    return list(getattr(_SCAN, "unflagged", None) or [])

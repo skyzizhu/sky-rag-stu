@@ -1447,12 +1447,16 @@ def query_evidence(
         qu_start = now_str()
         llm = get_llm_client()
         qu = understand_query(search_query, llm=llm, config=cfg, history=history,
-                              conversation_context=conversation_context)
+                              conversation_context=conversation_context,
+                              term_glossary=term_map.glossary_line(
+                                  question, *(str(m.get("content") or "") for m in (history or [])[-6:]
+                                              if m.get("role") == "user")))
         record_stage_usage(result, "query_understanding", qu.usage)
         result.elapsed["query_understanding"] = qu.elapsed  # 生成半程的 total 依赖此项
-        # V3.9.2 术语映射：QU 看到的是出网代号形式，其字面产物先对齐回用户问题
-        # 里的写法（metadata_scope / 点名文件），检索字段补上对照写法（只加不删）。
-        term_map.augment_query_understanding(qu, question)
+        # V3.9.2 术语映射：QU 看到的文本可能含被替换的代号或历史里带出的代号，
+        # 其字面产物先对齐回用户问题里的写法（metadata_scope / 点名文件），
+        # 检索字段补上对照写法（只加不删）。基准=问题+改写文本（追问自包含）。
+        term_map.augment_query_understanding(qu, question, search_query)
         search_query = qu.vector_query or search_query
         qu_filters = dict(qu.filters)
         # 语义判定合并：LLM 识别出计数/列举意图而词表没命中时，同样进入枚举通道——
@@ -1502,10 +1506,11 @@ def query_evidence(
             items=[("输入 / 输出", question)],
         ))
 
-    # V3.9.2 术语映射：检索文本补对照写法——问题含映射词时追加另一种写法
-    # （代号↔全称），两种写法的文档都能召回；无映射词时逐字节不变。
-    # QU 关闭的检索模式（MCP query 通道）同样生效。
-    search_query = term_map.augment_query_text(search_query, question)
+    # V3.9.2 术语映射：检索文本补对照写法——基准取「问题 + 当前检索文本」：
+    # 代号可能来自问题原文，也可能是 QU 改写/历史指代带入（如上一轮问过 J委，
+    # 本轮追问"它有哪些要求"被改写带出），两种情况都要把全称补上让文档可召回。
+    # QU 关闭的检索模式（MCP query 通道）同样生效；无映射词时逐字节不变。
+    search_query = term_map.augment_query_text(search_query, question, search_query)
 
     selected_text = selected_project_text(question)
     scope_question = selected_text if selected_text and extract_scope(selected_text).get("project") else question
@@ -2837,7 +2842,10 @@ def answer_stream(
     generation_question = name_project_in_followup(question, bound_project) if bound_project else question
     messages = build_messages(context, generation_question, history=history,
                               enumerate_mode=result.enumeration, evidence_meta=evidence_meta,
-                              conversation_context=memory_text)
+                              conversation_context=memory_text,
+                              term_glossary=term_map.glossary_line(
+                                  question, *(str(m.get("content") or "") for m in (history or [])[-6:]
+                                              if m.get("role") == "user")))
     llm = get_llm_client()
     result.elapsed["assembly"] += time.time() - t2
     result.elapsed["retrieval"] = sum(result.elapsed[key] for key in ("retrieval_only", "rerank", "assembly"))

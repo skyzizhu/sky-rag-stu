@@ -35,18 +35,24 @@ USER_PROMPT_TEMPLATE = """【知识库资料】
 请根据上面的知识库资料回答用户问题。如果资料不足以回答，请直接说明。"""
 
 
-def build_user_prompt(context: str, question: str, language_line: str = "") -> str:
+def build_user_prompt(context: str, question: str, language_line: str = "",
+                      term_glossary: str = "") -> str:
     """把「资料 + 问题」拼成最终的用户消息。
 
     language_line：回答语言指令，放在最末尾——离模型开始作答最近，约束力最强。
+    term_glossary：术语对照内容（"J委 即 军委。…"，空串=不加）——用户用了代号时
+    让模型理解对照关系并沿用用户叫法；无映射词时提示词逐字节不变。
     """
     prompt = USER_PROMPT_TEMPLATE.format(context=context, question=question)
+    if term_glossary:
+        # term_glossary 是 term_map.glossary_line 产出的完整【术语对照】块（含换行）
+        prompt = prompt.replace("【用户问题】", f"{term_glossary}【用户问题】", 1)
     return f"{prompt}\n\n{language_line}" if language_line else prompt
 
 
 def build_messages(context: str, question: str, history: list[dict] | None = None,
                    enumerate_mode: bool = False, evidence_meta: dict | None = None,
-                   conversation_context: str = "") -> list[dict]:
+                   conversation_context: str = "", term_glossary: str = "") -> list[dict]:
     """组装成大模型接口需要的消息格式。
 
     history: 最近几轮对话 [{"role": "user"/"assistant", "content": "..."}]，
@@ -102,5 +108,6 @@ def build_messages(context: str, question: str, history: list[dict] | None = Non
         context += "\n\n【单会话上下文：只用于意图与状态，历史回答须重新核实】\n" + conversation_context
     language_line = language_directive(resolve_answer_language(question, history))
     messages.append({"role": "user",
-                     "content": build_user_prompt(context, question, language_line)})
+                     "content": build_user_prompt(context, question, language_line,
+                                                  term_glossary=term_glossary)})
     return messages

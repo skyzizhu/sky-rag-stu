@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS retrieval_acl_epoch (
 # V3.9.2 术语映射（代号↔全称）：代号给人看、全称是库里真实写法。编辑走后台接口，
 # 三个服务查询时直读本库；任何写入都会 touch_retrieval_scope 使问答缓存失效。
 # aliases 存 JSON 字符串数组；revision 是乐观锁（前台并发编辑冲突检测）。
+# sensitive=1 的条目是敏感词：仅在「敏感词出网替换」总开关打开时，发往云端大模型
+# 的内容里它的全称才换成代号（总开关也存本表 settings，拨动同样换版本号）。
 TERM_MAP_SCHEMA = """
 CREATE TABLE IF NOT EXISTS term_map (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -84,6 +86,7 @@ CREATE TABLE IF NOT EXISTS term_map (
     aliases TEXT NOT NULL DEFAULT '[]',
     category TEXT NOT NULL DEFAULT '',
     enabled INTEGER NOT NULL DEFAULT 1,
+    sensitive INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
     revision INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
@@ -91,6 +94,10 @@ CREATE TABLE IF NOT EXISTS term_map (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_term_map_code ON term_map(code COLLATE NOCASE);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_term_map_term ON term_map(term COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS term_map_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS term_map_change_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     actor TEXT NOT NULL,
@@ -320,6 +327,10 @@ def init_db() -> None:
         conn.execute(PROJECT_DIRECTORIES_SCHEMA)
         conn.execute(_RETRIEVAL_ACL_SCHEMA)
         conn.executescript(TERM_MAP_SCHEMA)
+        # V3.9.2 存量库迁移：term_map 补 sensitive 列（新装库由建表语句自带）
+        tm_cols = {r["name"] for r in conn.execute("PRAGMA table_info(term_map)")}
+        if tm_cols and "sensitive" not in tm_cols:
+            conn.execute("ALTER TABLE term_map ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0")
         ensure_ingest_log_schema(conn)
         _init_department_permissions(conn)
         # Add optional diagnostics to existing logs without rewriting old rows.

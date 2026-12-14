@@ -3,10 +3,13 @@
 数据在 auth.db 的 term_map 表（DDL 见 auth_db.TERM_MAP_SCHEMA）。约定：
 - code（代号）给人看，term（全称）是知识库里的真实写法，aliases 是指向同一
   代号的其他叫法（曾用名/简称/英文名）；
+- sensitive=1 标记敏感词：仅在总开关「敏感词出网替换」打开时，发往云端大模型
+  的内容里它的全称才换成代号；总开关存 term_map_settings 表，默认关；
 - 代号与全称各自全局唯一（库层 COLLATE NOCASE 唯一索引），别名在应用层做
   跨词条唯一校验（避免同一写法指向多个代号导致匹配歧义）；
-- 任何写入都 touch_retrieval_scope——问答缓存键里有该版本号，改表后旧答案
-  自动失效，前台/MCP/后台三个进程的查询侧映射也在下一次提问时自动重载；
+- 任何写入（含拨动总开关）都 touch_retrieval_scope——问答缓存键里有该版本号，
+  改表后旧答案自动失效，前台/MCP/后台三个进程的查询侧映射也在下一次提问时
+  自动重载；
 - 校验分两级：ValueError = 拒绝写入（重复/冲突/非法字符）；warnings 返回值
   = 允许写入但要在界面提示的风险（代号过短、代号互为子串等）。
 """
@@ -21,6 +24,8 @@ from src import auth_db
 
 _MAX_ALIASES = 20
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+SENSITIVE_OUTBOUND_KEY = "sensitive_outbound"
+_SENSITIVE_TRUTHY = {"1", "true", "y", "yes", "是", "敏感", "真", "开"}
 
 
 def _clean(value: str, *, limit: int, label: str) -> str:
@@ -107,6 +112,12 @@ def _log(conn, actor: str, action: str, target: str, detail: str) -> None:
     )
 
 
+def _parse_sensitive(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().casefold() in _SENSITIVE_TRUTHY
+
+
 def _row_to_entry(row) -> dict:
     entry = dict(row)
     try:
@@ -114,6 +125,7 @@ def _row_to_entry(row) -> dict:
     except (TypeError, ValueError):
         entry["aliases"] = []
     entry["enabled"] = bool(entry.get("enabled"))
+    entry["sensitive"] = bool(entry.get("sensitive"))
     return entry
 
 
@@ -138,7 +150,8 @@ def count_entries() -> int:
 
 
 def create_entry(code: str, term: str, aliases=None, category: str = "",
-                 note: str = "", *, actor: str = "?") -> tuple[dict, list[str]]:
+                 note: str = "", *, sensitive: bool = False,
+                 actor: str = "?") -> tuple[dict, list[str]]:
     """新增词条。返回 (词条, 风险提示列表)；重复/冲突抛 ValueError。"""
     code = _clean(code, limit=60, label="代号")
     term = _clean(term, limit=120, label="全称")
@@ -153,12 +166,14 @@ def create_entry(code: str, term: str, aliases=None, category: str = "",
             conn.execute("BEGIN IMMEDIATE")
             _check_collisions(conn, entry_id=None, code=code, term=term, aliases=aliases)
             cursor = conn.execute(
-                "INSERT INTO term_map(code, term, aliases, category, note,"
-                " created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
-                (code, term, json.dumps(aliases, ensure_ascii=False), category, note, now, now))
+                "INSERT INTO term_map(code, term, aliases, category, sensitive, note,"
+                " created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (code, term, json.dumps(aliases, ensure_ascii=False), category,
+                 1 if sensitive else 0, note, now, now))
             entry_id = cursor.lastrowid
             warnings = _substring_warnings(conn, entry_id=entry_id, code=code)
-            _log(conn, actor, "create", code, f"全称：{term}")
+            _log(conn, actor, "create", code,
+                 f"全称：{term}" + ("（敏感词）" if sensitive else ""))
             auth_db.touch_retrieval_scope(conn)
             row = conn.execute("SELECT * FROM term_map WHERE id=?", (entry_id,)).fetchone()
     except sqlite3.IntegrityError as exc:
@@ -167,7 +182,8 @@ def create_entry(code: str, term: str, aliases=None, category: str = "",
 
 
 def update_entry(entry_id: int, *, code: str, term: str, aliases=None,
-                 category: str = "", note: str = "", expected_revision: int | None = None,
+                 category: str = "", note: str = "", sensitive: bool = False,
+                 expected_revision: int | None = None,
                  actor: str = "?") -> tuple[dict, list[str]]:
     """编辑词条（乐观锁：expected_revision 不一致时抛 TermMapConflict 的姊妹错误）。"""
     code = _clean(code, limit=60, label="代号")
@@ -187,12 +203,15 @@ def update_entry(entry_id: int, *, code: str, term: str, aliases=None,
                 raise TermMapConflict("词条已被其他人修改，请刷新后重试")
             _check_collisions(conn, entry_id=entry_id, code=code, term=term, aliases=aliases)
             conn.execute(
-                "UPDATE term_map SET code=?, term=?, aliases=?, category=?, note=?,"
-                " revision=revision+1, updated_at=? WHERE id=?",
-                (code, term, json.dumps(aliases, ensure_ascii=False), category, note,
-                 auth_db._now(), entry_id))
+                "UPDATE term_map SET code=?, term=?, aliases=?, category=?, sensitive=?,"
+                " note=?, revision=revision+1, updated_at=? WHERE id=?",
+                (code, term, json.dumps(aliases, ensure_ascii=False), category,
+                 1 if sensitive else 0, note, auth_db._now(), entry_id))
             warnings = _substring_warnings(conn, entry_id=entry_id, code=code)
-            _log(conn, actor, "update", code, f"原代号：{row['code']}，全称：{row['term']} → {term}")
+            _log(conn, actor, "update", code,
+                 f"原代号：{row['code']}，全称：{row['term']} → {term}"
+                 + ("，标记敏感词" if sensitive and not row["sensitive"] else "")
+                 + ("，取消敏感词" if not sensitive and row["sensitive"] else ""))
             auth_db.touch_retrieval_scope(conn)
             fresh = conn.execute("SELECT * FROM term_map WHERE id=?", (entry_id,)).fetchone()
     except sqlite3.IntegrityError as exc:
@@ -228,7 +247,7 @@ def delete_entry(entry_id: int, *, actor: str = "?") -> None:
 def import_entries(rows: list[dict], *, mode: str = "skip", actor: str = "?") -> dict:
     """批量导入。mode="skip"（默认）遇到已有代号跳过；"overwrite" 按代号更新。
 
-    rows: [{"code","term","aliases"(list|str),"category","note"}, ...]
+    rows: [{"code","term","aliases"(list|str),"category","note","sensitive"}, ...]
     逐行校验；单行非法只跳过并记录原因，不中断整批。整批一个事务，
     成功后 touch_retrieval_scope + 一条 import 留痕。返回摘要供界面展示。
     """
@@ -248,6 +267,7 @@ def import_entries(rows: list[dict], *, mode: str = "skip", actor: str = "?") ->
                 category = _clean(row.get("category"), limit=40, label="类别") if row.get("category") else ""
                 note = _clean(row.get("note"), limit=500, label="备注") if row.get("note") else ""
                 aliases = _clean_aliases(row.get("aliases"), code, term)
+                sensitive = _parse_sensitive(row.get("sensitive"))
             except ValueError as exc:
                 skipped.append({"row": index, "code": str(row.get("code") or ""),
                                 "reason": str(exc)})
@@ -260,10 +280,10 @@ def import_entries(rows: list[dict], *, mode: str = "skip", actor: str = "?") ->
                     _check_collisions(conn, entry_id=None, code=code, term=term,
                                       aliases=aliases)
                     cursor = conn.execute(
-                        "INSERT INTO term_map(code, term, aliases, category, note,"
-                        " created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+                        "INSERT INTO term_map(code, term, aliases, category, sensitive,"
+                        " note, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
                         (code, term, json.dumps(aliases, ensure_ascii=False),
-                         category, note, now, now))
+                         category, 1 if sensitive else 0, note, now, now))
                     existing[folded] = dict(conn.execute(
                         "SELECT * FROM term_map WHERE id=?", (cursor.lastrowid,)).fetchone())
                     warnings.extend(_substring_warnings(conn, entry_id=existing[folded]["id"], code=code))
@@ -272,10 +292,10 @@ def import_entries(rows: list[dict], *, mode: str = "skip", actor: str = "?") ->
                     _check_collisions(conn, entry_id=old["id"], code=code, term=term,
                                       aliases=aliases)
                     conn.execute(
-                        "UPDATE term_map SET term=?, aliases=?, category=?, note=?,"
-                        " revision=revision+1, updated_at=? WHERE id=?",
-                        (term, json.dumps(aliases, ensure_ascii=False), category, note,
-                         now, old["id"]))
+                        "UPDATE term_map SET term=?, aliases=?, category=?, sensitive=?,"
+                        " note=?, revision=revision+1, updated_at=? WHERE id=?",
+                        (term, json.dumps(aliases, ensure_ascii=False), category,
+                         1 if sensitive else 0, note, now, old["id"]))
                     updated += 1
                 else:
                     skipped.append({"row": index, "code": code,
@@ -295,3 +315,31 @@ def list_change_logs(limit: int = 100) -> list[dict]:
             "SELECT * FROM term_map_change_logs ORDER BY id DESC LIMIT ?",
             (max(1, min(int(limit), 500)),)).fetchall()
     return [dict(row) for row in rows]
+
+
+# ---------------------------------------------------------------- 总开关（敏感词出网替换）
+def get_setting(key: str, default: str = "") -> str:
+    with auth_db._connect() as conn:
+        row = conn.execute("SELECT value FROM term_map_settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value: str, *, actor: str = "?") -> None:
+    """写设置并 touch_retrieval_scope：总开关拨动后三个进程与问答缓存即时刷新。"""
+    with auth_db._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        old = get_setting(key)
+        conn.execute("INSERT INTO term_map_settings(key, value) VALUES(?,?)"
+                     " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+        if old != value:
+            _log(conn, actor, "setting", key, f"{old or '（未设置）'} → {value}")
+        auth_db.touch_retrieval_scope(conn)
+
+
+def get_sensitive_outbound() -> bool:
+    """「敏感词出网替换」总开关；默认关——关闭时任何词都不替换。"""
+    return get_setting(SENSITIVE_OUTBOUND_KEY, "0") == "1"
+
+
+def set_sensitive_outbound(enabled: bool, *, actor: str = "?") -> None:
+    set_setting(SENSITIVE_OUTBOUND_KEY, "1" if enabled else "0", actor=actor)
