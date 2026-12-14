@@ -4644,7 +4644,12 @@ def page_term_map():
                 row[4].markdown(("🟢 " if enabled else "⛔ ") +
                                 t("termmgr.status.on" if enabled else "termmgr.status.off"))
                 row[5].markdown("🔥" if entry.get("sensitive") else "—")
-                row[6].caption(entry.get("note", ""))
+                # 备注截断显示，鼠标悬停看全文（title 原生提示，不落任何额外存储）
+                note = str(entry.get("note") or "")
+                row[6].markdown(
+                    f'<span title="{html.escape(note, quote=True)}">'
+                    f'{html.escape(note[:14])}{"…" if len(note) > 14 else ""}</span>'
+                    if note else "", unsafe_allow_html=True)
                 if can_edit:
                     if row[7].button(t("termmgr.edit"), key=f"term_edit_{entry['id']}",
                                      width="stretch"):
