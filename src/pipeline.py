@@ -2415,6 +2415,18 @@ def _enumeration_sum_note(question: str, records) -> str | None:
 
     if not records or len(records) < 2 or not _SUM_ASK.search(question or ""):
         return None
+    # 多条记录引用同一段原文时金额无法归属到条目（同句含多个金额时会重复取到
+    # 第一个金额，如「凤凰260+星云180+昆仑150」一句被三条引用各算成 260）。
+    # 按已验证证据的从严原则：同证据多条 → 不做任何求和，而不是猜一个总数。
+    quote_counts: dict[str, int] = {}
+    for record in records:
+        evidence = record.get("evidence") or []
+        if evidence:
+            quote = str(evidence[0].get("quote") or "")
+            if quote:
+                quote_counts[quote] = quote_counts.get(quote, 0) + 1
+    if any(count >= 2 for count in quote_counts.values()):
+        return None
     parts: list[str] = []
     values: list[Decimal] = []
     seen_names: set[str] = set()

@@ -96,6 +96,21 @@ class EnumerationSumNoteTests(unittest.TestCase):
             "合计多少？", [_record("甲", "甲项目按期推进"), _record("乙", "乙预算 180 万元")]))  # 缺金额
         self.assertIsNone(_enumeration_sum_note("合计多少？", [_record("甲", "甲 1 万元")]))  # 记录不足 2 条
 
+    def test_shared_quote_with_multiple_amounts_refuses_to_sum(self):
+        # 同一段原文（含多个金额）被多条记录引用：金额无法归属到条目，
+        # 「首金额」会被重复计——宁缺毋滥，拒绝求和（2026-12-14 C05 复现 780 万错误合计）。
+        shared = ("2026 年三大重点投入项目：凤凰项目（预算 260 万元）、"
+                  "星云二期（预算 180 万元）、昆仑二期（预算 150 万元）。")
+        records = [_record("凤凰项目", shared), _record("星云二期", shared), _record("昆仑二期", shared)]
+        self.assertIsNone(_enumeration_sum_note("三大重点投入项目的预算合计是多少万元？", records))
+
+    def test_distinct_quotes_still_sum(self):
+        records = [_record("凤凰项目", "凤凰项目（预算 260 万元）"),
+                   _record("星云二期", "星云二期（预算 180 万元）")]
+        note = _enumeration_sum_note("两个项目的预算合计是多少万元？", records)
+        self.assertIsNotNone(note)
+        self.assertIn("440", note.replace(" ", "").replace("万元", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
