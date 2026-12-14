@@ -4516,6 +4516,10 @@ def page_term_map():
         st.info(t("termmgr.login_required"))
         return
     can_edit = "term_map" in (_au.get("permissions") or [])
+    # 改动记录视图：不占导航菜单，按钮在本页内切换（返回恢复词条表）
+    if st.session_state.get("term_logs_view"):
+        page_term_map_logs()
+        return
     st.markdown(f'<div class="section-title">{t("termmgr.title")}</div>', unsafe_allow_html=True)
     st.caption(t("termmgr.caption" + (".editor" if can_edit else "")))
     if err := st.session_state.pop("term_map_error", None):
@@ -4576,10 +4580,11 @@ def page_term_map():
     actions[-2].download_button(t("termmgr.export"), csv_buffer.getvalue(),
                                 file_name="term_map.csv", mime="text/csv",
                                 key="term_map_export", width="stretch")
-    # 改动记录独立页（导航里也有入口）
+    # 改动记录独立视图（不占导航菜单）
     if actions[-1].button(t("termmgr.logs"), key="term_logs_open",
                           icon=":material/history:", width="stretch"):
-        st.switch_page(term_logs_page)
+        st.session_state["term_logs_view"] = True
+        st.rerun()
     # ② 导入（需维护权限）：解析 → 预览（含冲突标注）→ 选择冲突处理 → 确认
     if can_edit:
         with st.expander(t("termmgr.import.title"), icon="📥", expanded=False):
@@ -4708,7 +4713,8 @@ def page_term_map():
 
 
 def page_term_map_logs():
-    """映射表改动记录（独立页）：全员可查，仅含动作与代号，不带额外敏感信息。"""
+    """映射表改动记录视图（由映射表页按钮切换进入，不占导航菜单）：
+    全员可查，仅含动作与代号，不带额外敏感信息。"""
     _au = st.session_state.get("auth_user") or {}
     if not _au:
         st.info(t("termmgr.login_required"))
@@ -4716,7 +4722,8 @@ def page_term_map_logs():
     st.markdown(f'<div class="section-title">{t("termmgr.logs.title")}</div>', unsafe_allow_html=True)
     st.caption(t("termmgr.logs.caption"))
     if st.button(t("termmgr.logs.back"), key="term_logs_back", icon=":material/arrow_back:"):
-        st.switch_page(term_map_page)
+        st.session_state.pop("term_logs_view", None)
+        st.rerun()
 
     cookie = _term_map_session_cookie()
     logs, err = auth_client.term_map_logs(cookie, 200)
@@ -5001,7 +5008,6 @@ params_page = st.Page(page_params_overview, title=t("nav.params"), icon="🧾", 
 plugins_page = st.Page(page_plugins, title=t("nav.plugins"), icon="🔌", url_path="plugins")
 learning_page = st.Page(page_learning, title=t("nav.learning"), icon="📖", url_path="learn")
 term_map_page = st.Page(page_term_map, title=t("nav.term_map"), icon="🏷", url_path="term-map")
-term_logs_page = st.Page(page_term_map_logs, title=t("nav.term_logs"), icon="📜", url_path="term-map-logs")
 
 # 员工：问答固有；其余页面按管理后台分配的前台权限出现。
 # 人人固有：通用设置 / 系统状态 / 参数总览 / 学习 / 插件管理（只读）/
@@ -5013,9 +5019,8 @@ if "manage" in _user_perms:
     employee_nav[t("nav.group.knowledge")].append(manage_page)
 if "domains" in _user_perms:  # V3.8 知识板块管理：独立权限（管理后台分配）
     employee_nav[t("nav.group.knowledge")].append(domains_page)
-# V3.9.2 术语映射表：全员可查（编辑按钮页内按权限显隐）；改动记录独立页
+# V3.9.2 术语映射表：全员可查（编辑按钮页内按权限显隐）；改动记录是页内视图不占导航
 employee_nav[t("nav.group.knowledge")].append(term_map_page)
-employee_nav[t("nav.group.knowledge")].append(term_logs_page)
 settings_pages = [general_page]
 if "retrieval_settings" in _user_perms:
     settings_pages.append(retrieval_page)
