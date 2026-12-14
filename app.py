@@ -2141,19 +2141,24 @@ def show_answer_sources(result) -> None:
         st.caption(t("sources.coverage.range",
                      n=coverage.get("matched_documents", coverage.get("candidate_documents", 0)),
                      m=coverage.get("processed_documents", 0)))
-        if coverage.get("coverage") == "partial":
-            st.warning(t("sources.coverage.partial"))
-        elif coverage.get("coverage") != "complete":
+        stage2 = coverage.get("stage2") or {}
+        cov = coverage.get("coverage")
+        if stage2.get("status") == "executed":
+            # 预算/截断与回退合并为一行灰色说明——黄色警告对大文档库的常驻提示等于噪音；
+            # 停止原因与批次统计细节保留在「处理过程」调试时间线里，回答正文的诚实说明不动。
+            if stage2.get("fallback") or cov == "partial":
+                key = "sources.coverage.note.fallback" if stage2.get("fallback") else "sources.coverage.note"
+                st.caption(t(key, n=stage2.get("items", 0),
+                             b=stage2.get("valid_batches", 0), r=stage2.get("rounds", 0)))
+            else:
+                st.caption(t("sources.processing", n=stage2.get("items", 0),
+                             b=stage2.get("valid_batches", 0), r=stage2.get("rounds", 0)))
+                if cov != "complete":
+                    st.caption(t("sources.coverage.unknown"))
+        elif cov == "partial":
+            st.caption(t("sources.coverage.partial"))
+        elif cov != "complete":
             st.caption(t("sources.coverage.unknown"))
-    stage2 = coverage.get("stage2") or {}
-    if stage2.get("status") == "executed":
-        st.caption(t("sources.processing", n=stage2.get("items", 0),
-                     b=stage2.get("valid_batches", 0), r=stage2.get("rounds", 0)))
-        from src.enumeration_processing import stop_reason_text
-        st.caption(t("sources.processing.stop", reason=stop_reason_text(
-            stage2.get("stop_reason", "processing_error"), current_language())))
-        if stage2.get("fallback"):
-            st.warning(t("sources.processing.fallback"))
     with st.expander(t("sources.title", n=len(result.sources)), expanded=False):
         if not result.sources:
             st.write(t("sources.empty"))
