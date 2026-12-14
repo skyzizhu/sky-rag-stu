@@ -4624,6 +4624,10 @@ def page_term_map():
                     st.caption(t("termmgr.import.switch_hint"))
 
     # ④ 词条表：代号/全称/别名/类别/状态/敏感/备注 + 行内操作；分页控件在列表下方
+    PAGE_SIZE = 20
+    total_pages = max(1, (len(folded_entries) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page_no = max(1, min(int(st.session_state.get("term_map_page", 1)), total_pages))
+    st.session_state["term_map_page"] = page_no
     page_entries = folded_entries[(page_no - 1) * PAGE_SIZE: page_no * PAGE_SIZE]
     if not page_entries:
         st.info(t("termmgr.empty"))
