@@ -4311,15 +4311,18 @@ def page_domains():
 
 
 # ---------------------------------------------------------------- 页面：术语映射表（V3.9.2：全员可查，授权可编）
-# 代号↔全称对照表：问答里用代号或全称都能命中；真实名称不出内网大模型。
+# 代号↔全称对照表：问答里用代号或全称都能命中；真实名称默认原样出网，
+# 仅「敏感词」标记 + 总开关打开的条目在发云端时换成代号。
 _TERM_ALIAS_SPLIT_RE = re.compile(r"[|;；、，,]")
 _TERM_HEADER_CANDIDATES = {
-    "code": ("代号", "编号", "代码", "code"),
-    "term": ("全称", "名称", "真实名称", "专有名词", "term", "name"),
-    "aliases": ("别名", "曾用名", "简称", "aliases"),
+    "code": ("代号", "编号", "代码", "映射词", "code"),
+    "term": ("名词1", "全称", "名称", "真实名称", "专有名词", "term", "name"),
+    "aliases": ("名词2", "别名", "曾用名", "简称", "aliases"),
     "category": ("类别", "分类", "category"),
-    "note": ("备注", "说明", "note"),
+    "note": ("简介", "备注", "说明", "note"),
+    "sensitive": ("敏感词", "敏感", "sensitive"),
 }
+_TERM_SENSITIVE_TRUTHY = {"1", "true", "y", "yes", "是", "敏感", "真", "开"}
 
 
 def _term_map_session_cookie() -> str:
@@ -4334,18 +4337,39 @@ def _split_term_aliases(value: str) -> list[str]:
     return [alias.strip() for alias in _TERM_ALIAS_SPLIT_RE.split(value or "") if alias.strip()]
 
 
+def _parse_sensitive_cell(value: str) -> bool:
+    return str(value or "").strip().casefold() in _TERM_SENSITIVE_TRUTHY
+
+
 def _parse_term_map_upload(filename: str, data: bytes) -> tuple[list[dict], str]:
     """解析上传的映射表（xlsx / csv）→ 词条行；表头在前 10 行内自动识别。
 
-    识别标准：同一行同时出现「代号」列与「全称」列（支持常见别名写法）。
-    返回 (rows, 错误信息)；rows 元素为 {code, term, aliases, category, note}。
+    识别标准：同一行同时出现「代号/映射词」列与「全称/名词1」列（列名支持
+    常见写法，「简介（…）」这类带括号说明的按前缀匹配）；xlsx 的所有工作表
+    都会识别并合并。返回 (rows, 错误信息)；rows 元素为
+    {code, term, aliases, category, note, sensitive}。
     """
     import csv as _csv
     import io as _io
 
-    table: list[list] = []
-    lower = filename.casefold()
-    if lower.endswith(".csv"):
+    def _header_map(row) -> dict:
+        cells = [str(c).strip() if c is not None else "" for c in row]
+        folded = [cell.casefold() for cell in cells]
+        mapping: dict[str, int] = {}
+        for field, names in _TERM_HEADER_CANDIDATES.items():
+            for name in names:
+                key = name.casefold()
+                for idx, cell in enumerate(folded):
+                    # 精确相等，或带括号说明的前缀（如「简介（没有可以不用写）」）
+                    if cell == key or (key in ("简介", "备注", "说明") and cell.startswith(key)):
+                        mapping[field] = idx
+                        break
+                if field in mapping:
+                    break
+        return mapping if "code" in mapping and "term" in mapping else {}
+
+    tables: list[tuple[str, list[list]]] = []
+    if filename.casefold().endswith(".csv"):
         text = None
         for encoding in ("utf-8-sig", "gbk"):
             try:
@@ -4355,7 +4379,7 @@ def _parse_term_map_upload(filename: str, data: bytes) -> tuple[list[dict], str]
                 continue
         if text is None:
             return [], "无法识别 CSV 编码（请用 UTF-8 或 GBK 保存）"
-        table = list(_csv.reader(_io.StringIO(text)))
+        tables = [("CSV", list(_csv.reader(_io.StringIO(text))))]
     else:
         from openpyxl import load_workbook
 
@@ -4363,40 +4387,40 @@ def _parse_term_map_upload(filename: str, data: bytes) -> tuple[list[dict], str]
             workbook = load_workbook(_io.BytesIO(data), read_only=True, data_only=True)
         except Exception:
             return [], "无法解析该文件，请确认是有效的 xlsx 工作簿"
-        sheet = workbook.active
-        table = [list(row) for row in sheet.iter_rows(values_only=True)]
+        for sheet in workbook.worksheets:
+            tables.append((sheet.title, [list(row) for row in sheet.iter_rows(values_only=True)]))
 
-    header_idx, col_map = -1, {}
-    for index, row in enumerate(table[:10]):
-        cells = [str(cell).strip() if cell is not None else "" for cell in row]
-        folded = [cell.casefold() for cell in cells]
-        mapping = {}
-        for field, names in _TERM_HEADER_CANDIDATES.items():
-            for name in names:
-                if name in cells or name in folded:
-                    mapping[field] = folded.index(name.casefold()) if name.casefold() in folded \
-                        else cells.index(name)
-                    break
-        if "code" in mapping and "term" in mapping:
-            header_idx, col_map = index, mapping
-            break
-    if header_idx == -1:
-        return [], "没有找到表头行：文件需包含「代号」与「全称」两列（可含别名/类别/备注）"
-
-    def _cell(row, field):
+    def _cell(row, field, col_map):
         idx = col_map.get(field)
         if idx is None or idx >= len(row) or row[idx] is None:
             return ""
         return str(row[idx]).strip()
 
     rows: list[dict] = []
-    for row in table[header_idx + 1:]:
-        code, term = _cell(row, "code"), _cell(row, "term")
-        if not code and not term:
+    recognized = 0
+    for sheet_name, table in tables:
+        col_map = {}
+        for row in table[:10]:
+            col_map = _header_map(row)
+            if col_map:
+                break
+        if not col_map:
             continue
-        aliases = _split_term_aliases(_cell(row, "aliases"))
-        rows.append({"code": code, "term": term, "aliases": aliases,
-                     "category": _cell(row, "category"), "note": _cell(row, "note")})
+        recognized += 1
+        for row in table:
+            code, term = _cell(row, "code", col_map), _cell(row, "term", col_map)
+            if not code and not term:
+                continue
+            # 跳过表头行本身（识别到的表头列值正好是列名）
+            if _header_map(row):
+                continue
+            rows.append({"code": code, "term": term,
+                         "aliases": _split_term_aliases(_cell(row, "aliases", col_map)),
+                         "category": _cell(row, "category", col_map),
+                         "note": _cell(row, "note", col_map),
+                         "sensitive": _parse_sensitive_cell(_cell(row, "sensitive", col_map))})
+    if not recognized:
+        return [], "没有找到表头行：文件需包含「代号/映射词」与「全称/名词1」两列（别名/类别/简介/敏感词可选）"
     if not rows:
         return [], "表头下没有数据行"
     return rows, ""
@@ -4432,10 +4456,12 @@ def term_add_dialog() -> None:
         c3, c4 = st.columns(2)
         category = c3.text_input(t("termmgr.field.category"))
         note = c4.text_input(t("termmgr.field.note"))
+        sensitive = st.checkbox(t("termmgr.field.sensitive"),
+                                help=t("termmgr.field.sensitive.help"))
         if st.form_submit_button(t("termmgr.save"), type="primary", width="stretch"):
             _, err = auth_client.term_map_create(
                 _term_map_session_cookie(), code, term,
-                _split_term_aliases(aliases), category, note)
+                _split_term_aliases(aliases), category, note, sensitive=sensitive)
             st.session_state.pop("term_add_open", None)
             if err:
                 st.session_state["term_map_error"] = err
@@ -4462,10 +4488,13 @@ def term_edit_dialog() -> None:
         c3, c4 = st.columns(2)
         category = c3.text_input(t("termmgr.field.category"), value=entry.get("category", ""))
         note = c4.text_input(t("termmgr.field.note"), value=entry.get("note", ""))
+        sensitive = st.checkbox(t("termmgr.field.sensitive"),
+                                value=bool(entry.get("sensitive")),
+                                help=t("termmgr.field.sensitive.help"))
         if st.form_submit_button(t("termmgr.save"), type="primary", width="stretch"):
             _, err = auth_client.term_map_update(
                 _term_map_session_cookie(), entry["id"], code, term,
-                _split_term_aliases(aliases), category, note,
+                _split_term_aliases(aliases), category, note, sensitive=sensitive,
                 expected_revision=entry.get("revision"))
             st.session_state.pop("term_edit_active", None)
             if err:
@@ -4493,10 +4522,30 @@ def page_term_map():
         st.error(err)
 
     cookie = _term_map_session_cookie()
-    entries, err = auth_client.term_map_list(cookie)
+    data, err = auth_client.term_map_list(cookie)
     if err:
         st.error(err)
         return
+    entries = data.get("entries") or []
+    settings = data.get("settings") or {}
+
+    # ⓪ 总开关「敏感词出网替换」（默认关）：仅标记了敏感的词条在发云端时换成代号
+    st.caption(t("termmgr.master.caption"))
+    if can_edit:
+        def _flip_master_switch():
+            new_value = bool(st.session_state.get("term_master_switch"))
+            _, switch_err = auth_client.term_map_set_settings(cookie, new_value)
+            if switch_err:
+                st.session_state["term_map_error"] = switch_err
+            else:
+                st.toast(t("termmgr.master.saved"), icon="✅")
+            st.rerun()
+
+        st.toggle(t("termmgr.master.title"), value=bool(settings.get("sensitive_outbound")),
+                  key="term_master_switch", on_change=_flip_master_switch,
+                  help=t("termmgr.field.sensitive.help"))
+        st.caption(t("termmgr.master.state.on" if settings.get("sensitive_outbound")
+                     else "termmgr.master.state.off"))
 
     import csv as _csv
     import io as _io
@@ -4517,11 +4566,12 @@ def page_term_map():
                           or any(query in alias.casefold() for alias in e.get("aliases") or [])]
     csv_buffer = _io.StringIO()
     writer = _csv.writer(csv_buffer)
-    writer.writerow(["代号", "全称", "别名", "类别", "状态", "备注"])
+    writer.writerow(["代号", "全称", "别名", "类别", "状态", "敏感", "备注"])
     for e in entries:
         writer.writerow([e.get("code", ""), e.get("term", ""),
                          "、".join(e.get("aliases") or []), e.get("category", ""),
                          t("termmgr.status.on") if e.get("enabled") else t("termmgr.status.off"),
+                         "1" if e.get("sensitive") else "0",
                          e.get("note", "")])
     actions[-2].download_button(t("termmgr.export"), csv_buffer.getvalue(),
                                 file_name="term_map.csv", mime="text/csv",
@@ -4566,21 +4616,22 @@ def page_term_map():
                 for item in (summary.get("skipped") or [])[:10]:
                     st.caption(f"· {item.get('code') or '（空）'}：{item.get('reason')}")
 
-    # ③ 词条表：代号/全称/别名/类别/状态/备注 + 行内操作
+    # ③ 词条表：代号/全称/别名/类别/状态/敏感/备注 + 行内操作
     if not folded_entries:
         st.info(t("termmgr.empty"))
     else:
         if can_edit:
-            TERM_COLS = [1.3, 2.2, 1.8, 1, 0.85, 1.6, 0.8, 0.85, 0.8]
+            TERM_COLS = [1.2, 1.9, 1.6, 0.9, 0.8, 0.55, 1.4, 0.75, 0.8, 0.75]
         else:
-            TERM_COLS = [1.3, 2.2, 1.8, 1, 0.85, 3.5]
+            TERM_COLS = [1.2, 1.9, 1.6, 0.9, 0.8, 0.55, 2.8]
         head = st.columns(TERM_COLS)
         head_keys = ["termmgr.col.code", "termmgr.col.term", "termmgr.col.aliases",
-                     "termmgr.col.category", "termmgr.col.status", "termmgr.col.note"]
+                     "termmgr.col.category", "termmgr.col.status", "termmgr.col.sensitive",
+                     "termmgr.col.note"]
         for col, key in zip(head, head_keys):
             col.markdown(f"**{t(key)}**")
         if can_edit:
-            head[5].markdown(f"**{t(key)}**　　**{t('termmgr.col.actions')}**",
+            head[6].markdown(f"**{t('termmgr.col.note')}**　　**{t('termmgr.col.actions')}**",
                              unsafe_allow_html=True)
         for entry in folded_entries:
             with st.container(key=f"term_row_{entry['id']}"):
@@ -4592,26 +4643,27 @@ def page_term_map():
                 enabled = entry.get("enabled", True)
                 row[4].markdown(("🟢 " if enabled else "⛔ ") +
                                 t("termmgr.status.on" if enabled else "termmgr.status.off"))
-                row[5].caption(entry.get("note", ""))
+                row[5].markdown("🔥" if entry.get("sensitive") else "—")
+                row[6].caption(entry.get("note", ""))
                 if can_edit:
-                    if row[6].button(t("termmgr.edit"), key=f"term_edit_{entry['id']}",
+                    if row[7].button(t("termmgr.edit"), key=f"term_edit_{entry['id']}",
                                      width="stretch"):
                         st.session_state["term_edit_active"] = entry
                         st.rerun()
                     if enabled:
-                        if row[7].button(t("termmgr.disable"), key=f"term_off_{entry['id']}",
+                        if row[8].button(t("termmgr.disable"), key=f"term_off_{entry['id']}",
                                          width="stretch"):
                             _, terr = auth_client.term_map_toggle(cookie, entry["id"], False)
                             if terr:
                                 st.session_state["term_map_error"] = terr
                             st.rerun()
-                    elif row[7].button(t("termmgr.enable"), key=f"term_on_{entry['id']}",
+                    elif row[8].button(t("termmgr.enable"), key=f"term_on_{entry['id']}",
                                        width="stretch"):
                         _, terr = auth_client.term_map_toggle(cookie, entry["id"], True)
                         if terr:
                             st.session_state["term_map_error"] = terr
                         st.rerun()
-                    if row[8].button(t("termmgr.delete"), key=f"term_del_{entry['id']}",
+                    if row[9].button(t("termmgr.delete"), key=f"term_del_{entry['id']}",
                                      width="stretch"):
                         st.session_state["term_delete_request"] = entry
                         st.rerun()

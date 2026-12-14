@@ -1680,6 +1680,7 @@ class TermMapEntryBody(ContextFields):
     term: str = Field(default="", max_length=120)
     aliases: list[str] = Field(default_factory=list)
     category: str = Field(default="", max_length=40)
+    sensitive: bool = False  # 敏感词：仅在「敏感词出网替换」总开关打开时发云端换成代号
     note: str = Field(default="", max_length=500)
     expected_revision: int | None = None  # 乐观锁：编辑期间被他人修改则拒绝
     enabled: bool = True
@@ -1689,6 +1690,11 @@ class TermMapImportBody(ContextFields):
     front_auth: str = ""
     mode: str = "skip"  # skip=已有代号跳过 / overwrite=按代号覆盖更新
     rows: list[dict] = Field(default_factory=list)
+
+
+class TermMapSettingsBody(ContextFields):
+    front_auth: str = ""
+    sensitive_outbound: bool = False  # 「敏感词出网替换」总开关（默认关）
 
 
 def _term_map_viewer(front_auth: str, request):
@@ -1721,7 +1727,8 @@ def api_term_map_list(request: Request, front_auth: str = ""):
     user, denied = _term_map_viewer(front_auth, request)
     if denied:
         return denied
-    return {"ok": True, "entries": term_map_store.list_entries()}
+    return {"ok": True, "entries": term_map_store.list_entries(),
+            "settings": {"sensitive_outbound": term_map_store.get_sensitive_outbound()}}
 
 
 @app.get("/api/term-map/logs")
@@ -1742,7 +1749,7 @@ def api_term_map_create(body: TermMapEntryBody, request: Request):
     try:
         entry, warnings = term_map_store.create_entry(
             body.code, body.term, body.aliases, body.category, body.note,
-            actor=str(user["username"]))
+            sensitive=body.sensitive, actor=str(user["username"]))
     except ValueError as exc:
         return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
     return {"ok": True, "entry": entry, "warnings": warnings}
@@ -1760,7 +1767,7 @@ def api_term_map_update(body: TermMapEntryBody, request: Request):
     try:
         entry, warnings = term_map_store.update_entry(
             body.entry_id, code=body.code, term=body.term, aliases=body.aliases,
-            category=body.category, note=body.note,
+            category=body.category, note=body.note, sensitive=body.sensitive,
             expected_revision=body.expected_revision, actor=str(user["username"]))
     except TermMapConflict as exc:
         return JSONResponse({"ok": False, "detail": str(exc)}, status_code=409)
@@ -1800,6 +1807,19 @@ def api_term_map_delete(body: TermMapEntryBody, request: Request):
     except LookupError as exc:
         return JSONResponse({"ok": False, "detail": str(exc)}, status_code=404)
     return {"ok": True}
+
+
+@app.post("/api/term-map/settings")
+def api_term_map_settings(body: TermMapSettingsBody, request: Request):
+    """「敏感词出网替换」总开关：拨动后 touch 版本号，三进程与问答缓存即时刷新。"""
+    user, denied = _term_map_viewer(body.front_auth, request)
+    if denied:
+        return denied
+    if denied_editor := _term_map_editor(user):
+        return denied_editor
+    term_map_store.set_sensitive_outbound(body.sensitive_outbound,
+                                          actor=str(user["username"]))
+    return {"ok": True, "settings": {"sensitive_outbound": body.sensitive_outbound}}
 
 
 @app.post("/api/term-map/import")

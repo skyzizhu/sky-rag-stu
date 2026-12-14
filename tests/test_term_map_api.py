@@ -126,6 +126,30 @@ class TermMapApiTests(TempAuthDB):
                                                  front_auth=self.alice_cookie, rows=[]))
         self.assertEqual(_status(resp), 400)
 
+    # ---- 敏感词字段与总开关 ----
+    def test_create_with_sensitive_flag(self):
+        resp = admin_app.api_term_map_create(request=None, body=admin_app.TermMapEntryBody(
+            front_auth=self.alice_cookie, code="J委", term="军委", sensitive=True))
+        self.assertEqual(_status(resp), 200)
+        self.assertTrue(_body(resp)["entry"]["sensitive"])
+
+    def test_master_switch_requires_permission(self):
+        resp = admin_app.api_term_map_settings(request=None, body=admin_app.TermMapSettingsBody(
+            front_auth=self.bob_cookie, sensitive_outbound=True))
+        self.assertEqual(_status(resp), 403)
+        self.assertFalse(term_map_store.get_sensitive_outbound())
+
+    def test_master_switch_roundtrip(self):
+        resp = admin_app.api_term_map_settings(request=None, body=admin_app.TermMapSettingsBody(
+            front_auth=self.alice_cookie, sensitive_outbound=True))
+        self.assertEqual(_status(resp), 200)
+        self.assertTrue(term_map_store.get_sensitive_outbound())
+        listed = admin_app.api_term_map_list(request=None, front_auth=self.bob_cookie)
+        self.assertTrue(_body(listed)["settings"]["sensitive_outbound"])
+        admin_app.api_term_map_settings(request=None, body=admin_app.TermMapSettingsBody(
+            front_auth=self.alice_cookie, sensitive_outbound=False))
+        self.assertFalse(term_map_store.get_sensitive_outbound())
+
 
 if __name__ == "__main__":
     unittest.main()

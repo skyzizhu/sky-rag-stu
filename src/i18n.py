@@ -886,6 +886,14 @@ _CATALOG: dict[str, dict[str, str]] = {
         "termmgr.export": "导出 CSV",
         "termmgr.logs": "改动记录",
         "termmgr.empty": "还没有词条。点击「新增词条」或导入映射表文件开始。",
+        "termmgr.col.sensitive": "敏感",
+        "termmgr.field.sensitive": "敏感词（发云端时替换为代号）",
+        "termmgr.field.sensitive.help": "仅在页面顶部「敏感词出网替换」总开关打开时，发往云端大模型的内容里该词的全称才换成代号；本机检索两种写法都能命中，开关关闭时任何词都不替换。",
+        "termmgr.master.title": "敏感词出网替换",
+        "termmgr.master.caption": "默认关闭：问答不做任何替换，词条只用于代号与全称互相检索、并在提示词中对照说明。打开后，仅标记为「敏感」的词条在发往云端大模型时替换为代号，其余词条原样。改动即时生效。",
+        "termmgr.master.state.on": "当前：开——敏感词条出网时替换为代号",
+        "termmgr.master.state.off": "当前：关——任何词都不替换",
+        "termmgr.master.saved": "总开关已更新",
     },
 
     # ---------------- 繁體中文 ----------------
@@ -1636,6 +1644,14 @@ _CATALOG: dict[str, dict[str, str]] = {
         "termmgr.export": "匯出 CSV",
         "termmgr.logs": "改動記錄",
         "termmgr.empty": "還沒有詞條。點擊「新增詞條」或匯入映射表檔案開始。",
+        "termmgr.col.sensitive": "敏感",
+        "termmgr.field.sensitive": "敏感詞（發雲端時替換為代號）",
+        "termmgr.field.sensitive.help": "僅在頁面頂部「敏感詞出網替換」總開關打開時，發往雲端大模型的內容裡該詞的全稱才換成代號；本機檢索兩種寫法都能命中，開關關閉時任何詞都不替換。",
+        "termmgr.master.title": "敏感詞出網替換",
+        "termmgr.master.caption": "預設關閉：問答不做任何替換，詞條只用於代號與全稱互相檢索、並在提示詞中對照說明。打開後，僅標記為「敏感」的詞條在發往雲端大模型時替換為代號，其餘詞條原樣。改動即時生效。",
+        "termmgr.master.state.on": "目前：開——敏感詞條出網時替換為代號",
+        "termmgr.master.state.off": "目前：關——任何詞都不替換",
+        "termmgr.master.saved": "總開關已更新",
     },
 
     # ---------------- English ----------------
@@ -2394,6 +2410,14 @@ _CATALOG: dict[str, dict[str, str]] = {
         "termmgr.export": "Export CSV",
         "termmgr.logs": "Change log",
         "termmgr.empty": "No entries yet. Add one or import a mapping file to start.",
+        "termmgr.col.sensitive": "Sensitive",
+        "termmgr.field.sensitive": "Sensitive (replaced by code when sent to the cloud LLM)",
+        "termmgr.field.sensitive.help": "Only when the master switch \"Sensitive outbound replacement\" at the top is on, this entry's full name is replaced by its code in content sent to the cloud LLM. Local retrieval matches both forms; with the switch off nothing is replaced.",
+        "termmgr.master.title": "Sensitive outbound replacement",
+        "termmgr.master.caption": "Off by default: Q&A performs no replacement — entries are only used to search codes and full names interchangeably and to explain them to the model. When on, only entries marked \"Sensitive\" are replaced by their code in content sent to the cloud LLM; all other terms pass through unchanged. Changes take effect immediately.",
+        "termmgr.master.state.on": "Now: ON — sensitive entries are replaced by code outbound",
+        "termmgr.master.state.off": "Now: OFF — nothing is replaced",
+        "termmgr.master.saved": "Master switch updated",
     },
 
     # ---------------- 日本語 ----------------
@@ -3174,6 +3198,14 @@ _CATALOG: dict[str, dict[str, str]] = {
         "termmgr.export": "CSV エクスポート",
         "termmgr.logs": "変更履歴",
         "termmgr.empty": "項目がありません。「項目を追加」またはファイルのインポートで始めましょう。",
+        "termmgr.col.sensitive": "敏感",
+        "termmgr.field.sensitive": "敏感語（クラウド送信時にコード名へ置換）",
+        "termmgr.field.sensitive.help": "ページ上部の「敏感語アウトバウンド置換」マスタースイッチがオンのときのみ、クラウド大モデルへ送る内容でこの語の正式名称がコード名に置換されます。ローカル検索は両形式でヒットし、スイッチがオフなら何も置換しません。",
+        "termmgr.master.title": "敏感語アウトバウンド置換",
+        "termmgr.master.caption": "デフォルトはオフ：Q&A は一切置換せず、語彙はコード名と正式名称の相互検索とプロンプト内の対照説明にのみ使われます。オンにすると、「敏感」マーク付きの語のみクラウド大モデルへ送る際にコード名へ置換され、他の語はそのまま送られます。変更は即時反映されます。",
+        "termmgr.master.state.on": "現在：オン——敏感語はアウトバウンド時にコード名へ置換",
+        "termmgr.master.state.off": "現在：オフ——何も置換しません",
+        "termmgr.master.saved": "マスタースイッチを更新しました",
     },
 }
 

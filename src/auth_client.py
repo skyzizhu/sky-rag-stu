@@ -185,12 +185,12 @@ def save_prefs(username: str, settings: dict) -> None:
 
 
 # ---------------------------------------------------------------- 术语映射（V3.9.2：全员可查、授权可编）
-def term_map_list(session_cookie: str = "") -> tuple[list[dict], str]:
-    """拉取映射表（所有登录员工可读）。返回 (entries, 错误)。"""
+def term_map_list(session_cookie: str = "") -> tuple[dict, str]:
+    """拉取映射表（所有登录员工可读）。返回 ({entries, settings}, 错误)。"""
     data, err = _get_json(f"/api/term-map?front_auth={requests.utils.quote(session_cookie or '')}")
     if err:
-        return [], err
-    return data.get("entries") or [], ""
+        return {}, err
+    return data, ""
 
 
 def term_map_logs(session_cookie: str = "", limit: int = 100) -> tuple[list[dict], str]:
@@ -210,21 +210,22 @@ def _term_map_post(path: str, session_cookie: str, extra: dict | None = None,
 
 
 def term_map_create(session_cookie: str, code: str, term: str, aliases=None,
-                    category: str = "", note: str = "") -> tuple[dict | None, str]:
+                    category: str = "", note: str = "", sensitive: bool = False) -> tuple[dict | None, str]:
     data, err = _term_map_post("/api/term-map", session_cookie, {
         "code": code, "term": term, "aliases": list(aliases or []),
-        "category": category, "note": note,
+        "category": category, "note": note, "sensitive": bool(sensitive),
     }, browser=True)
     return data, err
 
 
 def term_map_update(session_cookie: str, entry_id: int, code: str, term: str,
                     aliases=None, category: str = "", note: str = "",
+                    sensitive: bool = False,
                     expected_revision: int | None = None) -> tuple[dict | None, str]:
     data, err = _term_map_post("/api/term-map/update", session_cookie, {
         "entry_id": entry_id, "code": code, "term": term,
         "aliases": list(aliases or []), "category": category, "note": note,
-        "expected_revision": expected_revision,
+        "sensitive": bool(sensitive), "expected_revision": expected_revision,
     }, browser=True)
     return data, err
 
@@ -242,3 +243,9 @@ def term_map_delete(session_cookie: str, entry_id: int) -> tuple[dict | None, st
 def term_map_import(session_cookie: str, rows: list[dict], mode: str = "skip") -> tuple[dict | None, str]:
     return _term_map_post("/api/term-map/import", session_cookie,
                           {"rows": rows, "mode": mode}, browser=True)
+
+
+def term_map_set_settings(session_cookie: str, sensitive_outbound: bool) -> tuple[dict | None, str]:
+    """拨动「敏感词出网替换」总开关。"""
+    return _term_map_post("/api/term-map/settings", session_cookie,
+                          {"sensitive_outbound": bool(sensitive_outbound)}, browser=True)
