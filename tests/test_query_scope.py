@@ -706,6 +706,29 @@ class QueryScopeTests(IngestHarness):
                 self.assertEqual(result.filters[key], expected)
                 self.assertNotIn("private.md", {row["source"] for row in result.sources})
 
+    def test_inventory_bare_domain_name_by_display_label(self):
+        """2026-12-14：板块以业务化显示名（项目资料/学习资料）露出后，「知识库里有哪些项目资料？」
+        这类以名字收尾的盘点问法应直接走目录通道，而不是因缺少「板块/文件」后缀落进逐条提取通道
+        （实测 63 秒只出 3 条记录且伴随双警告；目录通道 0.1 秒给全量清单、coverage=complete）。
+        """
+        from src.query_scope import inventory_domain_scope, inventory_needs_content
+        # 解析层：句首或盘点引导词紧邻的裸板块名充当范围；嵌在项目名里（星云项目资料）不当板块；
+        # 正文线索问句（提到了…）被 needs_content 否决；模型提示必须能解析确认，不能凭空供应。
+        self.assertEqual(inventory_domain_scope("知识库里有哪些项目资料？", ""), ("projects", ""))
+        self.assertEqual(inventory_domain_scope("项目资料有哪些？", ""), ("projects", ""))
+        self.assertEqual(inventory_domain_scope("盘点一下项目资料", ""), ("projects", ""))
+        self.assertEqual(inventory_domain_scope("知识库里有哪些项目资料？", "项目资料"), ("projects", ""))
+        self.assertEqual(inventory_domain_scope("知识库里有哪些项目资料？", "项目"),
+                         (None, "inventory_domain_hint"))
+        self.assertEqual(inventory_domain_scope("星云项目资料有哪些？", ""), (None, ""))
+        self.assertTrue(inventory_needs_content("项目资料里提到了哪些风险？"))
+        with mock.patch("src.pipeline.get_llm_client") as client, \
+             mock.patch("src.pipeline.get_retriever", side_effect=AssertionError("盘点应走目录通道")):
+            client.return_value.chat.return_value = (json.dumps({"inventory_intent": True}), 0.0)
+            result, meta = self.evidence("知识库里有哪些项目资料？")
+        self.assertEqual(meta["route"], "catalog")
+        self.assertEqual(result.filters["domain"], "projects")
+
     def test_inventory_domain_words_are_not_business_domain_words(self):
         """2026-11-28 概念分离：说「领域」的问句不属于知识板块范围解析。
 

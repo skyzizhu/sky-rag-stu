@@ -365,7 +365,21 @@ def inventory_domain_scope(text: str, hint: str | None) -> tuple[str | None, str
     )
     matches = [m for m in explicit.finditer(text) if not m.start() or _DOMAIN_LEAD.search(text[:m.start()])]
     codes = {code for match in matches for code in aliases[match["name"].casefold()]}
-    if (matches or re.search(_DOMAIN_QUALIFIER, text)) and _DOMAIN_EXCLUSION.search(text):
+    if not codes and not inventory_needs_content(text):
+        # 板块用业务化显示名（如「项目资料」）后，问句常直接以名字收尾
+        # （「知识库里有哪些项目资料？」），不满足「名字＋板块/文件后缀」结构。
+        # 无内容线索时，允许句首或盘点引导词（有哪些/盘点/列出…）紧邻的裸名字充当
+        # 范围；多板块命中仍由下方 multiple 拒绝，排除句式由 negated 检查拒绝，
+        # 普通正文提问（「新星项目资料的预算」）被内容线索否决和引导词门槛挡住。
+        lead_tail = re.compile(
+            r"(?:有(?:哪|没)些|哪些|都有(?:哪些|什么)?|什么|盘点(?:一[下波])?|列出|清单|查看|看一下|查一下)\s*$")
+        for name in sorted(aliases, key=len, reverse=True):
+            for match in re.finditer(re.escape(name), text, re.I):
+                prefix = text[:match.start()]
+                if prefix and not lead_tail.search(prefix):
+                    continue
+                codes.update(aliases[name])
+    if (matches or codes or re.search(_DOMAIN_QUALIFIER, text)) and _DOMAIN_EXCLUSION.search(text):
         return None, "inventory_domain_negated"
     if len(codes) > 1:
         return None, "inventory_domain_multiple"
