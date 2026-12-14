@@ -4615,6 +4615,9 @@ def page_term_map():
                              skipped=len(summary.get("skipped") or [])))
                 for item in (summary.get("skipped") or [])[:10]:
                     st.caption(f"· {item.get('code') or '（空）'}：{item.get('reason')}")
+                # 换机迁移提醒：CSV 不携带总开关——导入后如需敏感词替换须重新打开
+                if not (settings.get("sensitive_outbound")):
+                    st.caption(t("termmgr.import.switch_hint"))
 
     # ③ 词条表：代号/全称/别名/类别/状态/敏感/备注 + 行内操作
     if not folded_entries:

@@ -498,6 +498,9 @@ _DATA_TABLE_REMARKS = {
     'qa_logs': '问答、检索和总结日志，含答案、来源及模型用量',
     'doc_access_logs': '文档读取、分页片段及目录枚举的访问审计',
     'ingest_logs': '文件入库审计：批次、来源、处理状态及耗时',
+    'term_map': '术语映射表：代号与全称/别名对照、启停及敏感词标记',
+    'term_map_settings': '术语映射设置：「敏感词出网替换」总开关状态',
+    'term_map_change_logs': '术语映射改动审计：操作者、动作、目标与详情',
     'retrieval_acl_epoch': '授权及检索范围变更的版本与处理中标记',
     'sqlite_sequence': 'SQLite 自动维护的自增序号记录',
 }

@@ -894,6 +894,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "termmgr.master.state.on": "当前：开——敏感词条出网时替换为代号",
         "termmgr.master.state.off": "当前：关——任何词都不替换",
         "termmgr.master.saved": "总开关已更新",
+        "termmgr.import.switch_hint": "提示：导入不携带总开关。如需敏感词出网替换，请在页面顶部打开「敏感词出网替换」（仅对标记了敏感的词条生效）。"
     },
 
     # ---------------- 繁體中文 ----------------
@@ -1652,6 +1653,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "termmgr.master.state.on": "目前：開——敏感詞條出網時替換為代號",
         "termmgr.master.state.off": "目前：關——任何詞都不替換",
         "termmgr.master.saved": "總開關已更新",
+        "termmgr.import.switch_hint": "提示：匯入不攜帶總開關。如需敏感詞出網替換，請在頁面頂部打開「敏感詞出網替換」（僅對標記了敏感的詞條生效）。"
     },
 
     # ---------------- English ----------------
@@ -2418,6 +2420,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "termmgr.master.state.on": "Now: ON — sensitive entries are replaced by code outbound",
         "termmgr.master.state.off": "Now: OFF — nothing is replaced",
         "termmgr.master.saved": "Master switch updated",
+        "termmgr.import.switch_hint": "Note: import does not carry the master switch. To replace sensitive terms outbound, turn on \"Sensitive outbound replacement\" at the top (applies only to entries marked Sensitive)."
     },
 
     # ---------------- 日本語 ----------------
@@ -3206,6 +3209,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "termmgr.master.state.on": "現在：オン——敏感語はアウトバウンド時にコード名へ置換",
         "termmgr.master.state.off": "現在：オフ——何も置換しません",
         "termmgr.master.saved": "マスタースイッチを更新しました",
+        "termmgr.import.switch_hint": "メモ：インポートにはマスタースイッチは含まれません。敏感語のアウトバウンド置換が必要な場合は、ページ上部の「敏感語アウトバウンド置換」をオンにしてください（敏感マーク付きの語のみ対象）。"
     },
 }
 
