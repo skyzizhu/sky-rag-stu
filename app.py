@@ -4637,58 +4637,69 @@ def page_term_map():
     if not page_entries:
         st.info(t("termmgr.empty"))
     else:
-        if can_edit:
-            TERM_COLS = [1.2, 1.9, 1.6, 0.9, 0.8, 0.55, 1.4, 0.75, 0.8, 0.75]
-        else:
-            TERM_COLS = [1.2, 1.9, 1.6, 0.9, 0.8, 0.55, 2.8]
-        head = st.columns(TERM_COLS)
-        head_keys = ["termmgr.col.code", "termmgr.col.term", "termmgr.col.aliases",
-                     "termmgr.col.category", "termmgr.col.status", "termmgr.col.sensitive",
-                     "termmgr.col.note"]
-        for col, key in zip(head, head_keys):
-            col.markdown(f"**{t(key)}**")
-        if can_edit:
-            # 「操作」对准第一个按钮列（编辑），三个按钮各占一列、表头与内容同列对齐
-            head[7].markdown(f"**{t('termmgr.col.actions')}**")
-        for entry in page_entries:
-            with st.container(key=f"term_row_{entry['id']}"):
-                row = st.columns(TERM_COLS)
-                row[0].markdown(f"**{entry.get('code', '')}**")
-                row[1].markdown(entry.get("term", ""))
-                row[2].markdown("、".join(entry.get("aliases") or []))
-                row[3].markdown(entry.get("category", "") or "—")
-                enabled = entry.get("enabled", True)
-                row[4].markdown(("🟢 " if enabled else "⛔ ") +
-                                t("termmgr.status.on" if enabled else "termmgr.status.off"))
-                row[5].markdown("🔥" if entry.get("sensitive") else "—")
-                # 备注截断显示，鼠标悬停看全文（title 原生提示，不落任何额外存储）
-                note = str(entry.get("note") or "")
-                row[6].markdown(
-                    f'<span title="{html.escape(note, quote=True)}">'
-                    f'{html.escape(note[:14])}{"…" if len(note) > 14 else ""}</span>'
-                    if note else "", unsafe_allow_html=True)
-                if can_edit:
-                    if row[7].button(t("termmgr.edit"), key=f"term_edit_{entry['id']}",
-                                     width="stretch"):
-                        st.session_state["term_edit_active"] = entry
-                        st.rerun()
-                    if enabled:
-                        if row[8].button(t("termmgr.disable"), key=f"term_off_{entry['id']}",
+        # 紧凑化样式只作用于本列表容器（key 选择器前缀匹配，不影响其他页面）
+        st.markdown(
+            '<style>'
+            '[class*="st-key-term_map_list"] div[data-testid="stVerticalBlock"] { gap: 0.25rem; }'
+            '[class*="st-key-term_map_list"] [data-testid="stMarkdownContainer"] p,'
+            '[class*="st-key-term_map_list"] [data-testid="stCaptionContainer"] p'
+            ' { margin-bottom: 0; }'
+            '[class*="st-key-term_map_list"] button { padding: 0.15rem 0.5rem; min-height: 0;'
+            ' line-height: 1.25; }'
+            '</style>', unsafe_allow_html=True)
+        with st.container(key="term_map_list"):
+            if can_edit:
+                TERM_COLS = [1.2, 1.9, 1.6, 0.9, 0.8, 0.55, 1.4, 0.75, 0.8, 0.75]
+            else:
+                TERM_COLS = [1.2, 1.9, 1.6, 0.9, 0.8, 0.55, 2.8]
+            head = st.columns(TERM_COLS)
+            head_keys = ["termmgr.col.code", "termmgr.col.term", "termmgr.col.aliases",
+                         "termmgr.col.category", "termmgr.col.status", "termmgr.col.sensitive",
+                         "termmgr.col.note"]
+            for col, key in zip(head, head_keys):
+                col.markdown(f"**{t(key)}**")
+            if can_edit:
+                # 「操作」对准第一个按钮列（编辑），三个按钮各占一列、表头与内容同列对齐
+                head[7].markdown(f"**{t('termmgr.col.actions')}**")
+            for entry in page_entries:
+                with st.container(key=f"term_row_{entry['id']}"):
+                    row = st.columns(TERM_COLS)
+                    row[0].markdown(f"**{entry.get('code', '')}**")
+                    row[1].markdown(entry.get("term", ""))
+                    row[2].markdown("、".join(entry.get("aliases") or []))
+                    row[3].markdown(entry.get("category", "") or "—")
+                    enabled = entry.get("enabled", True)
+                    row[4].markdown(("🟢 " if enabled else "⛔ ") +
+                                    t("termmgr.status.on" if enabled else "termmgr.status.off"))
+                    row[5].markdown("🔥" if entry.get("sensitive") else "—")
+                    # 备注截断显示，鼠标悬停看全文（title 原生提示，不落任何额外存储）
+                    note = str(entry.get("note") or "")
+                    row[6].markdown(
+                        f'<span title="{html.escape(note, quote=True)}">'
+                        f'{html.escape(note[:14])}{"…" if len(note) > 14 else ""}</span>'
+                        if note else "", unsafe_allow_html=True)
+                    if can_edit:
+                        if row[7].button(t("termmgr.edit"), key=f"term_edit_{entry['id']}",
                                          width="stretch"):
-                            _, terr = auth_client.term_map_toggle(cookie, entry["id"], False)
+                            st.session_state["term_edit_active"] = entry
+                            st.rerun()
+                        if enabled:
+                            if row[8].button(t("termmgr.disable"), key=f"term_off_{entry['id']}",
+                                             width="stretch"):
+                                _, terr = auth_client.term_map_toggle(cookie, entry["id"], False)
+                                if terr:
+                                    st.session_state["term_map_error"] = terr
+                                st.rerun()
+                        elif row[8].button(t("termmgr.enable"), key=f"term_on_{entry['id']}",
+                                           width="stretch"):
+                            _, terr = auth_client.term_map_toggle(cookie, entry["id"], True)
                             if terr:
                                 st.session_state["term_map_error"] = terr
                             st.rerun()
-                    elif row[8].button(t("termmgr.enable"), key=f"term_on_{entry['id']}",
-                                       width="stretch"):
-                        _, terr = auth_client.term_map_toggle(cookie, entry["id"], True)
-                        if terr:
-                            st.session_state["term_map_error"] = terr
-                        st.rerun()
-                    if row[9].button(t("termmgr.delete"), key=f"term_del_{entry['id']}",
-                                     width="stretch"):
-                        st.session_state["term_delete_request"] = entry
-                        st.rerun()
+                        if row[9].button(t("termmgr.delete"), key=f"term_del_{entry['id']}",
+                                         width="stretch"):
+                            st.session_state["term_delete_request"] = entry
+                            st.rerun()
 
     # ⑤ 分页控件：在列表下方（页码已在上方计算并收敛）
     if total_pages > 1:
