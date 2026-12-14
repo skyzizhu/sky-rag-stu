@@ -4550,8 +4550,8 @@ def page_term_map():
     import csv as _csv
     import io as _io
 
-    # ① 工具行：新增 / 搜索 / 导出 / 导入
-    actions = st.columns([1.2, 2.6, 1, 1] if can_edit else [2.6, 1, 1])
+    # ① 工具行：新增 / 搜索 / 导出 / 改动记录 / 导入
+    actions = st.columns([1.2, 2.2, 0.85, 0.9, 0.9] if can_edit else [2.2, 0.85, 0.9, 0.9])
     if can_edit and actions[0].button(t("termmgr.add"), key="term_add_open_btn",
                                       icon=":material/add:", width="stretch"):
         st.session_state["term_add_open"] = True
@@ -4576,6 +4576,10 @@ def page_term_map():
     actions[-2].download_button(t("termmgr.export"), csv_buffer.getvalue(),
                                 file_name="term_map.csv", mime="text/csv",
                                 key="term_map_export", width="stretch")
+    # 改动记录独立页（导航里也有入口）
+    if actions[-1].button(t("termmgr.logs"), key="term_logs_open",
+                          icon=":material/history:", width="stretch"):
+        st.switch_page(term_logs_page)
     # ② 导入（需维护权限）：解析 → 预览（含冲突标注）→ 选择冲突处理 → 确认
     if can_edit:
         with st.expander(t("termmgr.import.title"), icon="📥", expanded=False):
@@ -4619,8 +4623,27 @@ def page_term_map():
                 if not (settings.get("sensitive_outbound")):
                     st.caption(t("termmgr.import.switch_hint"))
 
-    # ③ 词条表：代号/全称/别名/类别/状态/敏感/备注 + 行内操作
-    if not folded_entries:
+    # ④ 列表分页：每页 20 条（搜索过滤后仍适用，页码越界自动收敛）
+    PAGE_SIZE = 20
+    total_pages = max(1, (len(folded_entries) + PAGE_SIZE - 1) // PAGE_SIZE)
+    page_no = max(1, min(int(st.session_state.get("term_map_page", 1)), total_pages))
+    st.session_state["term_map_page"] = page_no
+    if total_pages > 1:
+        pager = st.columns([1, 2.4, 1])
+        if pager[0].button(t("termmgr.page.prev"), key="term_page_prev",
+                           disabled=page_no <= 1, width="stretch"):
+            st.session_state["term_map_page"] = page_no - 1
+            st.rerun()
+        pager[1].caption(t("termmgr.page.info", page=page_no, total=total_pages,
+                           count=len(folded_entries)))
+        if pager[2].button(t("termmgr.page.next"), key="term_page_next",
+                           disabled=page_no >= total_pages, width="stretch"):
+            st.session_state["term_map_page"] = page_no + 1
+            st.rerun()
+
+    # ⑤ 词条表：代号/全称/别名/类别/状态/敏感/备注 + 行内操作
+    page_entries = folded_entries[(page_no - 1) * PAGE_SIZE: page_no * PAGE_SIZE]
+    if not page_entries:
         st.info(t("termmgr.empty"))
     else:
         if can_edit:
@@ -4636,7 +4659,7 @@ def page_term_map():
         if can_edit:
             # 「操作」对准第一个按钮列（编辑），三个按钮各占一列、表头与内容同列对齐
             head[7].markdown(f"**{t('termmgr.col.actions')}**")
-        for entry in folded_entries:
+        for entry in page_entries:
             with st.container(key=f"term_row_{entry['id']}"):
                 row = st.columns(TERM_COLS)
                 row[0].markdown(f"**{entry.get('code', '')}**")
@@ -4676,21 +4699,61 @@ def page_term_map():
                         st.session_state["term_delete_request"] = entry
                         st.rerun()
 
-    # ④ 改动记录（全员可见：只含代号与动作，不含额外敏感信息）
-    logs, lerr = auth_client.term_map_logs(cookie, 50)
-    if not lerr and logs:
-        with st.expander(t("termmgr.logs"), icon="🕘", expanded=False):
-            for log in logs[:30]:
-                st.caption(f"{log.get('created_at', '')}　{log.get('actor', '')}　"
-                           f"{log.get('action', '')}　{log.get('target', '')}"
-                           + (f"　{log.get('detail')}" if log.get("detail") else ""))
-
     if st.session_state.pop("term_add_open", None):
         term_add_dialog()
     if st.session_state.get("term_edit_active"):
         term_edit_dialog()
     if st.session_state.get("term_delete_request"):
         confirm_term_delete()
+
+
+def page_term_map_logs():
+    """映射表改动记录（独立页）：全员可查，仅含动作与代号，不带额外敏感信息。"""
+    _au = st.session_state.get("auth_user") or {}
+    if not _au:
+        st.info(t("termmgr.login_required"))
+        return
+    st.markdown(f'<div class="section-title">{t("termmgr.logs.title")}</div>', unsafe_allow_html=True)
+    st.caption(t("termmgr.logs.caption"))
+    if st.button(t("termmgr.logs.back"), key="term_logs_back", icon=":material/arrow_back:"):
+        st.switch_page(term_map_page)
+
+    cookie = _term_map_session_cookie()
+    logs, err = auth_client.term_map_logs(cookie, 200)
+    if err:
+        st.error(err)
+        return
+    if not logs:
+        st.info(t("termmgr.logs.empty"))
+        return
+
+    LOGS_PER_PAGE = 20
+    total_pages = max(1, (len(logs) + LOGS_PER_PAGE - 1) // LOGS_PER_PAGE)
+    page_no = max(1, min(int(st.session_state.get("term_logs_page", 1)), total_pages))
+    st.session_state["term_logs_page"] = page_no
+    pager = st.columns([1, 2.4, 1])
+    if pager[0].button(t("termmgr.page.prev"), key="term_logs_prev",
+                       disabled=page_no <= 1, width="stretch"):
+        st.session_state["term_logs_page"] = page_no - 1
+        st.rerun()
+    pager[1].caption(t("termmgr.page.info", page=page_no, total=total_pages, count=len(logs)))
+    if pager[2].button(t("termmgr.page.next"), key="term_logs_next",
+                       disabled=page_no >= total_pages, width="stretch"):
+        st.session_state["term_logs_page"] = page_no + 1
+        st.rerun()
+
+    head = st.columns([2.2, 1.2, 1, 1.2, 5.4])
+    for col, key in zip(head, ("termmgr.logs.col.time", "termmgr.logs.col.actor",
+                               "termmgr.logs.col.action", "termmgr.logs.col.target",
+                               "termmgr.logs.col.detail")):
+        col.markdown(f"**{t(key)}**")
+    for log in logs[(page_no - 1) * LOGS_PER_PAGE: page_no * LOGS_PER_PAGE]:
+        row = st.columns([2.2, 1.2, 1, 1.2, 5.4])
+        row[0].caption(log.get("created_at", ""))
+        row[1].caption(str(log.get("actor", "")))
+        row[2].caption(str(log.get("action", "")))
+        row[3].caption(str(log.get("target", "")))
+        row[4].caption(str(log.get("detail", "")))
 
 
 # ---------------------------------------------------------------- 页面：个人中心（V3.9.1）
@@ -4938,6 +5001,7 @@ params_page = st.Page(page_params_overview, title=t("nav.params"), icon="🧾", 
 plugins_page = st.Page(page_plugins, title=t("nav.plugins"), icon="🔌", url_path="plugins")
 learning_page = st.Page(page_learning, title=t("nav.learning"), icon="📖", url_path="learn")
 term_map_page = st.Page(page_term_map, title=t("nav.term_map"), icon="🏷", url_path="term-map")
+term_logs_page = st.Page(page_term_map_logs, title=t("nav.term_logs"), icon="📜", url_path="term-map-logs")
 
 # 员工：问答固有；其余页面按管理后台分配的前台权限出现。
 # 人人固有：通用设置 / 系统状态 / 参数总览 / 学习 / 插件管理（只读）/
@@ -4949,8 +5013,9 @@ if "manage" in _user_perms:
     employee_nav[t("nav.group.knowledge")].append(manage_page)
 if "domains" in _user_perms:  # V3.8 知识板块管理：独立权限（管理后台分配）
     employee_nav[t("nav.group.knowledge")].append(domains_page)
-# V3.9.2 术语映射表：全员可查（编辑按钮页内按权限显隐）
+# V3.9.2 术语映射表：全员可查（编辑按钮页内按权限显隐）；改动记录独立页
 employee_nav[t("nav.group.knowledge")].append(term_map_page)
+employee_nav[t("nav.group.knowledge")].append(term_logs_page)
 settings_pages = [general_page]
 if "retrieval_settings" in _user_perms:
     settings_pages.append(retrieval_page)
