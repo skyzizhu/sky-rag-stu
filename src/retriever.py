@@ -12,6 +12,7 @@ Knowledge Management V1 新增：
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -19,9 +20,12 @@ from functools import lru_cache
 
 from src.config import AppConfig, get_config
 from src.embedding import EmbeddingClient, get_embedding_client
+from src.evidence_support import identifier_anchors
 from src.keyword_search import bm25_search
 from src.trace import make_node, now_str
 from src.vector_store import VectorStore, get_vector_store
+
+_FILE_EXTENSION = re.compile(r"\.(?:docx?|xlsx?|pptx?|pdf|md|txt|csv|html?)(?![\w.])", re.I | re.ASCII)
 
 
 def _fmt_filters(filters: dict) -> str:
@@ -77,7 +81,7 @@ class Retriever:
                  filters: dict | None = None, trace: list | None = None,
                  keyword_query: list[str] | None = None,
                  use_hybrid: bool = False, deadline: float | None = None,
-                 diagnostics: dict | None = None) -> list[RetrievedItem]:
+                 diagnostics: dict | None = None, original_query: str | None = None) -> list[RetrievedItem]:
         """检索：问题 → 问题向量 → 默认过滤 + Metadata 过滤 → 最相近的 top_k 张卡片。
 
         use_hybrid=True（V2.4 混合检索）：并行执行 BM25 关键词检索通道，
@@ -151,6 +155,14 @@ class Retriever:
             remaining()
             bm25_diagnostics: dict = {}
             bm25_query = " ".join(keyword_query) if keyword_query else query
+            literal_query = original_query or query
+            identifiers = identifier_anchors(literal_query)
+            file_query = literal_query.casefold() if _FILE_EXTENSION.search(literal_query) else ""
+            missing = [code for code in identifiers if code not in identifier_anchors(bm25_query)]
+            if file_query and file_query not in bm25_query.casefold():
+                bm25_query += " " + literal_query
+            elif missing:
+                bm25_query += " " + " ".join(missing)
             kw_source = "来自 Query 理解 / 改写的关键词" if keyword_query else "原始问题"
             bm25_start = now_str()
             t2 = time.time()
@@ -186,7 +198,7 @@ class Retriever:
                 ))
 
             fuse_start = now_str()
-            items, fuse_lines = _rrf_fuse(items, keyword_items, top_k)
+            items, fuse_lines = _rrf_fuse(items, keyword_items, top_k, identifiers=identifiers, file_query=file_query)
             if trace is not None:
                 trace.append(make_node(
                     "🔀", "混合检索融合（RRF）", time_str=fuse_start,
@@ -233,7 +245,7 @@ class Retriever:
 
 
 def _rrf_fuse(vector_items: list[RetrievedItem], keyword_items: list[RetrievedItem],
-              top_k: int, k: int = 60) -> tuple[list[RetrievedItem], list[str]]:
+              top_k: int, k: int = 60, *, identifiers=(), file_query="") -> tuple[list[RetrievedItem], list[str]]:
     """RRF（Reciprocal Rank Fusion）融合两路召回。
 
     每张卡片的融合分 = Σ 1/(k + 该通道内的名次)，两路都命中天然得分更高。
@@ -249,7 +261,29 @@ def _rrf_fuse(vector_items: list[RetrievedItem], keyword_items: list[RetrievedIt
             entry[channel] = entry[channel] or rank
             entries.setdefault(key, item)
 
-    ranked = sorted(fused.items(), key=lambda kv: -kv[1]["score"])[:top_k]
+    ranked = sorted(fused.items(), key=lambda kv: -kv[1]["score"])
+    protected, covered = set(), set()
+    wanted = set(identifiers)
+    for key, entry in ranked:
+        if not entry["关键词"] or not (wanted or file_query):
+            continue
+        item = entries[key]
+        source = str(item.metadata.get("source") or "").casefold()
+        anchors = wanted.intersection(identifier_anchors(item.text))
+        if file_query and _FILE_EXTENSION.search(source) and re.search(
+                rf"(?<![a-z0-9_.-]){re.escape(source)}(?![a-z0-9_.-])", file_query):
+            anchors.add(source)
+        if anchors - covered:
+            protected.add(key)
+            covered.update(anchors)
+            if len(protected) >= min(top_k, 3):
+                break
+    if protected:
+        unprotected = [key for key, _ in ranked if key not in protected]
+        chosen = protected.union(unprotected[:top_k - len(protected)])
+        ranked = [row for row in ranked if row[0] in chosen]
+    else:
+        ranked = ranked[:top_k]
     out: list[RetrievedItem] = []
     detail_lines: list[str] = []
     for final_rank, (key, entry) in enumerate(ranked, start=1):

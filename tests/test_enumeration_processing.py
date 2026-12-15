@@ -7,7 +7,7 @@ from unittest import mock
 from src.enumeration_processing import (process_enumeration, EXTRACTION_PROMPT, PLANNER_PROMPT,
                                         VERIFICATION_PROMPT, validated_records, merge_record,
                                         BudgetClient, BudgetExceeded, ProcessingOutcome,
-                                        evidence_fragments, render_records)
+                                        evidence_fragments, render_records, review_records_relevance)
 from src.permissions import scope_filters
 from src.retriever import get_retriever
 from src.pipeline import answer_question
@@ -51,13 +51,14 @@ class EnumerationProcessingTests(IngestHarness):
         return next(d for d in self.store.list_documents() if d['source'] == name)
 
     def run_processing(self, docs=None, llm=None, route='document', cfg=None, retrieve=None, filters=None,
-                       question='哪些项目使用RAG', intent=""):
+                       question='哪些项目使用RAG', intent="", read_priority=None):
         docs = self.store.list_documents() if docs is None else docs
         filters = filters or {'status': 'active', 'allowed_groups': ['all']}
         return process_enumeration(question, docs,
                                    [(d['document_id'], d['version']) for d in docs], filters,
                                    self.store, retrieve or (lambda query, deadline: []), None,
-                                   llm or FakeExtractor(), cfg or self.cfg, route, intent=intent)
+                                   llm or FakeExtractor(), cfg or self.cfg, route, intent=intent,
+                                   read_priority=read_priority)
 
     def test_reads_multiple_pages_and_extracts_tail(self):
         body = '项目甲 PRJ-101 使用RAG完成检索。' + '背景正文。' * 300
@@ -143,6 +144,19 @@ class EnumerationProcessingTests(IngestHarness):
         self.assertEqual(outcome.stats['rounds'], 1)
         self.assertEqual(outcome.stats['stop_reason'], 'no_more_queries')
         self.assertIn('哪些项目使用RAG', retrieve.call_args.args[0])
+
+    def test_followup_reads_a_tail_hit_before_earlier_cards_under_card_budget(self):
+        first = self.note('项目甲 PRJ-101 使用RAG完成检索。')
+        background = '\n\n'.join(f'## 第{i}章\n\n' + '普通说明和无关背景。' * 90 for i in range(1, 8))
+        second = self.note(background + '\n\n## 附件\n\n项目乙 PRJ-102 使用RAG完成问答。', 'b.md')
+        hits = get_retriever().retrieve('使用RAG完成问答', top_k=20,
+                                        filters={'document_id': second['document_id'], 'status': 'active'})
+        tail = next(hit for hit in hits if '项目乙 PRJ-102' in hit.text)
+        outcome = self.run_processing([first], FakeExtractor(plans=[['补查项目']]), route='cross_document',
+                                      cfg=replace(self.cfg, enum_max_cards=2),
+                                      retrieve=lambda query, deadline: [tail], read_priority={})
+        self.assertEqual([record['name'] for record in outcome.records], ['项目甲', '项目乙'])
+        self.assertEqual(outcome.stats['stop_reason'], 'card_budget')
 
     def test_repeated_queries_and_no_new_information_stop(self):
         self.note('项目甲 PRJ-101 使用RAG。')
@@ -492,6 +506,72 @@ class EnumerationProcessingTests(IngestHarness):
         self.assertEqual(len(outcome.sources), 1)
         # fail-open 不能是静默的：输出里必须可见标注复审未完成
         self.assertIn('语义复审未完成', render_records(outcome))
+
+    def test_review_checks_all_candidates_across_batches(self):
+        records = [{'name': f'场景 {i}', 'identity': '', 'evidence': [{'quote': f'证据 {i}'}]}
+                   for i in range(1, 25)]
+        llm = mock.Mock()
+        indices = []
+
+        def chat(messages, **kwargs):
+            batch = [row['index'] for row in json.loads(messages[-1]['content'])['candidates']]
+            indices.extend(batch)
+            return json.dumps({'verdicts': [{'index': i, 'relevant': i != 24} for i in batch]}), 0.0
+
+        llm.chat.side_effect = chat
+        budget = BudgetClient(llm, replace(self.cfg, enum_output_tokens=256), ProcessingOutcome())
+        result = review_records_relevance('平台有哪些应用场景？', records, budget, allow_aliases=True)
+        self.assertGreater(budget.calls, 1)
+        self.assertEqual(indices, list(range(1, 25)))
+        self.assertEqual(result, (1, 0, 24, ''))
+        self.assertEqual(len(records), 23)
+
+    def test_provider_input_usage_prevents_extraction_from_consuming_review_reserve(self):
+        llm = mock.Mock()
+
+        def chat(messages, usage_out, **kwargs):
+            usage_out.update(input=1900, output=20)
+            return '{}', 0.0
+
+        llm.chat.side_effect = chat
+        cfg = replace(self.cfg, enum_max_tokens=3600)
+        budget = BudgetClient(llm, cfg, ProcessingOutcome())
+        deadline = budget.deadline
+        budget.reserve_review()
+        extract = [{'role': 'user', 'content': '材料' * 400}]
+        budget.chat(extract)
+        with self.assertRaisesRegex(BudgetExceeded, 'token_budget'):
+            budget.chat(extract)
+        budget.begin_review(deadline)
+        self.assertGreaterEqual(budget.output_limit([{'role': 'user', 'content': '复审'}]), 128)
+        llm.chat.assert_called_once()
+
+    def test_review_merges_alias_evidence_but_respects_distinct_identifiers(self):
+        self.note('项目甲 PRJ-101 使用RAG。')
+        self.note('项目乙 PRJ-101 使用RAG。\n\n项目丙 PRJ-102 使用RAG。', 'b.md')
+        # Make the alias enter semantic review without merging by number during extraction.
+        llm = FakeExtractor()
+        original = llm.chat
+
+        def chat(messages, **kwargs):
+            raw, elapsed = original(messages, **kwargs)
+            if messages[0]['content'] == EXTRACTION_PROMPT:
+                data = json.loads(raw)
+                for item in data['items']:
+                    if item['name'] == '项目乙':
+                        del item['identity']
+                raw = json.dumps(data, ensure_ascii=False)
+            return raw, elapsed
+
+        llm.chat = chat
+        verdicts = [{'index': 1, 'relevant': True}, {'index': 2, 'relevant': True, 'same_as': 1},
+                    {'index': 3, 'relevant': True, 'same_as': 1}]
+        outcome = self.run_processing(llm=self._verify_llm(llm, verdicts=verdicts), question='有哪些功能模块？')
+        self.assertEqual(outcome.stats['verify_merged'], 1)
+        self.assertEqual(outcome.stats['verify_status'], 'complete')
+        self.assertEqual([r['name'] for r in outcome.records], ['项目甲', '项目丙'])
+        self.assertEqual(outcome.records[0]['aliases'], ['项目乙'])
+        self.assertEqual(len(outcome.records[0]['citations']), 2)
 
     def test_incomplete_verdicts_keep_unreviewed_records_and_count_review_usage(self):
         self.note('项目甲 PRJ-101 使用RAG。')

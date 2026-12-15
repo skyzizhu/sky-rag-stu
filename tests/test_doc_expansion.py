@@ -34,6 +34,12 @@ class ExpandFactsDominantTests(unittest.TestCase):
     def cfg(self, limit: int = 12):
         return replace(get_config(), expand_doc_max_cards=limit)
 
+    def test_context_orders_runs_by_best_candidate_and_merges_in_source_order(self):
+        items = [_item('main', 9, 1, '关键命中'), _item('other', 1, 2, '独立证据'),
+                 _item('main', 1, 3, '文档开头'), _item('main', 8, 4, '关键前文')]
+        _, adopted, _, _ = build_context(items, self.cfg(), max_items=4, max_per_doc=4)
+        self.assertEqual([item.text for item in adopted], ['关键前文\n关键命中', '独立证据', '文档开头'])
+
     def test_expands_dominant_doc_keeping_head_order(self):
         """前 5 名同文档 ≥2 张 → 补入该文档其余卡片；前排名次不动、补卡按序号。"""
         items = ([_item("deck", 3, 1), _item("deck", 1, 2), _item("other", 1, 3),

@@ -39,6 +39,34 @@ class QueryEvidenceTests(IngestHarness):
         self.assertIn("coverage", meta)
         self.assertFalse(result.enumeration)
 
+    def test_flags_wrong_amount_with_a_valid_citation_number(self):
+        from src.pipeline import answer_question
+
+        self.ingest([self.write_note('授权费用为 100 万元。', 'price.md')])
+
+        def generate(_messages, usage_out):
+            usage_out['finish_reason'] = 'stop'
+            yield '[[answer_status:answered]]\n授权费用为 200 万元 [1]。'
+
+        with mock.patch('src.pipeline.get_llm_client', return_value=SimpleNamespace(chat_stream=generate)):
+            result = answer_question('这份资料的授权费用是什么？', filters={'source': 'price.md'},
+                                     use_query_understanding=False, use_rerank=False, config=self.cfg)
+        self.assertIn('引用未核实', result.answer)
+        self.assertEqual(result.evidence_meta['unverified_citations'], [[1]])
+        self.assertEqual(result.evidence_meta['answer_status'], 'partial')
+
+    def test_checks_cited_control_and_normalizes_documented_values(self):
+        from src.evidence_support import flag_unverified_citations
+
+        source = {'rank': 1, 'text': '费用 100 万元，于 2026-04-24 生效。点击「账户设置」。',
+                  'document_version': '1.0'}
+        checked, refs = flag_unverified_citations(
+            '费用为 1,000,000 元，2026年4月24日生效，适用 v1.0 [1]。点击「注销账号」[1]。',
+            [source], 'zh-CN')
+        self.assertEqual(refs, [[1]])
+        self.assertIn('生效，适用 v1.0 [1]。点击', checked)
+        self.assertIn('注销账号」[1]。（引用未核实', checked)
+
     def test_empty_filter_scope_is_not_found(self):
         result, meta = query_evidence("随便问点什么", top_k=5,
                                       filters={"domain": "no_such_domain"},

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from decimal import Decimal
+
+from src.answer_format import answer_citations
 
 
 _ID = re.compile(
@@ -71,6 +74,10 @@ def _normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text).translate(_DASHES).casefold()
 
 
+def identifier_anchors(text: str) -> list[str]:
+    return list(dict.fromkeys(match[0] for match in _ID.finditer(_normalize(text))))
+
+
 def _date_clauses(text: str):
     """Keep dates whole, including English comma dates, inside their evidence clause."""
     for block in re.split(r"\n\s*\n", _SOURCE_LINE.sub("\n", text)):
@@ -132,6 +139,66 @@ def _numeric_date(day: str) -> tuple[int | None, int, int] | None:
         if month and len(parts) == 2 and len(parts[1]) == 4:
             return int(parts[1]), _MONTH_INDEX[month[0][:3]], int(parts[0])
     return None
+
+
+_CITED_AMOUNT = re.compile(r"(?<![\d.])(?P<value>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?P<unit>亿元|萬元|万元|億元|元)")
+_CITED_VERSION = re.compile(r"(?<![a-z0-9])v(\d+(?:\.\d+){1,4})(?!\d|\.\d)", re.I)
+_CITED_CONTROL = re.compile(r'(?:点[击擊]|单[击擊]|[选選][择擇]|打[开開]|[进進]入|\b(?:click|select|open)\b)\s*'
+                            r'(?:(?:[“「『"])([^”」』"\n]{1,40})[”」』"]|\*\*([^*\n]{1,40})\*\*|`([^`\n]{1,40})`)')
+_AMOUNT_UNIT = {"亿元": 100_000_000, "億元": 100_000_000, "万元": 10_000, "萬元": 10_000, "元": 1}
+
+
+def _citation_values(text):
+    text = _normalize(text)
+    amounts = {Decimal(m["value"].replace(",", "")) * _AMOUNT_UNIT[m["unit"]] for m in _CITED_AMOUNT.finditer(text)}
+    dates = {parsed for m in _DATE.finditer(text) if (parsed := _numeric_date(m[0]))}
+    versions = {m[1] for m in _CITED_VERSION.finditer(text)}
+    return amounts, dates, versions
+
+
+def flag_unverified_citations(answer, sources, language):
+    """Flag explicit amounts, dates, versions and quoted controls missing from citations."""
+    evidence = {}
+    source_texts = {}
+    for row in sources:
+        source_texts[row['rank']] = _normalize(str(row.get('text') or ''))
+        version = str(row.get('document_version') or '').strip()
+        if version[:1].isdigit():
+            version = 'v' + version
+        evidence[row['rank']] = _citation_values('\n'.join([str(row.get('text') or ''),
+                                                            str(row.get('source') or ''), version]))
+    markers = {'zh-CN': '（引用未核实此处的数值、日期、版本或操作名称）',
+               'zh-TW': '（引文未核實此處的數值、日期、版本或操作名稱）',
+               'en': ' (The citations do not confirm this value, date, version, or control name.)',
+               'ja': '（引用元でこの数値・日付・バージョン・操作名を確認できません）'}
+    parts = re.split(r'(?<=[。！？!?；;\n])|(?<=\.)(?= [A-Z])', answer)
+    flagged = []
+    in_code = False
+    for index, part in enumerate(parts):
+        if part.lstrip().startswith('```'):
+            in_code = not in_code
+            continue
+        refs = answer_citations(part)
+        if in_code or not refs:
+            continue
+        amounts, dates, versions = _citation_values(part)
+        controls = {next(value for value in match.groups() if value).strip()
+                    for match in _CITED_CONTROL.finditer(_normalize(part))}
+        if not (amounts or dates or versions or controls):
+            continue
+        known_refs = refs & evidence.keys()
+        cited_amounts, cited_dates, cited_versions = (
+            set().union(*(evidence[rank][i] for rank in known_refs)) for i in range(3)
+        )
+        missing = (amounts - cited_amounts or versions - cited_versions
+                   or any(date not in cited_dates and not (date[0] is None and any(
+                       date[1:] == cited[1:] for cited in cited_dates)) for date in dates)
+                   or any(not any(control in source_texts[rank] for rank in known_refs) for control in controls))
+        if missing:
+            flagged.append(sorted(refs))
+            body = part.rstrip()
+            parts[index] = body + markers.get(language, markers['en']) + part[len(body):]
+    return ''.join(parts), flagged
 
 
 def deadline_constraint(question: str, sources: list[dict]) -> dict:

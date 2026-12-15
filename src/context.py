@@ -180,62 +180,62 @@ def build_context(
     # （卡片在相关度排序里可能被其他文档的卡片隔开，所以不能只看列表相邻关系）
     # 按「文档 + 版本」分组：检索范围选「全部」时新旧版本会同时召回，
     # 旧版第 3 张和新版第 4 张序号连续，但内容不连续，拼起来就是一段错误资料
-    doc_order: list[tuple] = []
     by_doc: dict[tuple, list[RetrievedItem]] = {}
+    positions = {id(item): index for index, item in enumerate(used)}
     for item in used:
         key = (item.metadata.get("document_id") or item.metadata.get("source"),
                item.metadata.get("version"))
-        if key not in by_doc:
-            by_doc[key] = []
-            doc_order.append(key)
-        by_doc[key].append(item)
+        by_doc.setdefault(key, []).append(item)
+
+    runs: list[list[RetrievedItem]] = []
+    for cards in by_doc.values():
+        group = sorted(
+            cards,
+            key=lambda it: (_chunk_seq(it) if _chunk_seq(it) is not None else 9999),
+        )
+        # 把序号连续的卡片分成一段
+        doc_runs: list[list[RetrievedItem]] = []
+        for it in group:
+            seq = _chunk_seq(it)
+            previous = doc_runs[-1][-1] if doc_runs else None
+            if (previous is not None and seq is not None and _chunk_seq(previous) == seq - 1
+                    and all(previous.metadata.get(key) == it.metadata.get(key)
+                            for key in ("page", "section", "section_path"))):
+                doc_runs[-1].append(it)
+            else:
+                doc_runs.append([it])
+        runs.extend(doc_runs)
 
     final_items: list[RetrievedItem] = []
     final_blocks: list[str] = []
     merge_notes: list[str] = []
-    for key in doc_order:
-        group = sorted(
-            by_doc[key],
-            key=lambda it: (_chunk_seq(it) if _chunk_seq(it) is not None else 9999),
-        )
-        # 把序号连续的卡片分成一段
-        runs: list[list[RetrievedItem]] = []
-        for it in group:
-            seq = _chunk_seq(it)
-            previous = runs[-1][-1] if runs else None
-            if (previous is not None and seq is not None and _chunk_seq(previous) == seq - 1
-                    and all(previous.metadata.get(key) == it.metadata.get(key)
-                            for key in ("page", "section", "section_path"))):
-                runs[-1].append(it)
-            else:
-                runs.append([it])
-        for run in runs:
-            first = run[0]
-            number = rank_offset + len(final_items) + 1
-            label = citation_label(first, number, show_version=show_version)
-            text = first.text
-            if len(run) > 1:
-                text = _merge_run(run)
-                merge_notes.append(
-                    f"{first.metadata.get('source')} 的 {len(run)} 张相邻卡片"
-                    f"（{first.metadata.get('chunk_id')} ~ {run[-1].metadata.get('chunk_id')}）"
-                    f"已拼接为一条，恢复被切片切断的上下文"
-                )
-            block = f"{label}\n{text}"
-            if estimate_tokens("\n\n".join([*final_blocks, block])) > cfg.context_max_tokens:
-                dropped.extend({"rank": item.rank, "source": item.metadata.get("source"),
-                                "limit": "max_evidence_tokens",
-                                "reason": "合并后超出资料 token 上限"} for item in run)
-                continue
-            metadata = {**first.metadata, "chunk_ids": [
-                item.metadata["chunk_id"] for item in run if item.metadata.get("chunk_id")
-            ]}
-            for field in ("sections", "section_paths"):
-                values = list(dict.fromkeys(value for item in run for value in item.metadata.get(field, [])))
-                if values:
-                    metadata[field] = values
-            final_items.append(replace(first, rank=number, text=text, metadata=metadata))
-            final_blocks.append(block)
+    for run in sorted(runs, key=lambda group: min(positions[id(item)] for item in group)):
+        first = run[0]
+        number = rank_offset + len(final_items) + 1
+        label = citation_label(first, number, show_version=show_version)
+        text = _merge_run(run) if len(run) > 1 else first.text
+        block = f"{label}\n{text}"
+        if estimate_tokens("\n\n".join([*final_blocks, block])) > cfg.context_max_tokens:
+            dropped.extend({"rank": item.rank, "source": item.metadata.get("source"),
+                            "limit": "max_evidence_tokens",
+                            "reason": "合并后超出资料 token 上限"} for item in run)
+            continue
+        if len(run) > 1:
+            merge_notes.append(
+                f"{first.metadata.get('source')} 的 {len(run)} 张相邻卡片"
+                f"（{first.metadata.get('chunk_id')} ~ {run[-1].metadata.get('chunk_id')}）"
+                f"已拼接为一条，恢复被切片切断的上下文"
+            )
+        metadata = {**first.metadata, "chunk_ids": [
+            item.metadata["chunk_id"] for item in run if item.metadata.get("chunk_id")
+        ]}
+        for field in ("sections", "section_paths"):
+            values = list(dict.fromkeys(value for item in run for value in item.metadata.get(field, [])))
+            if values:
+                metadata[field] = values
+        best = min(run, key=lambda item: positions[id(item)])
+        final_items.append(replace(best, rank=number, text=text, metadata=metadata))
+        final_blocks.append(block)
 
     context = "\n\n".join(final_blocks) if final_blocks else "（没有检索到任何相关资料）"
     return context, final_items, dropped, merge_notes

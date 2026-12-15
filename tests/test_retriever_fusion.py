@@ -11,6 +11,14 @@ def _item(rank, score, chunk_id, channels):
 
 
 class RrfFuseNormalizationTests(unittest.TestCase):
+    def test_exact_identifier_survives_fusion_at_candidate_limit(self):
+        common = [_item(2, .8, 'a', '向量'), _item(3, .7, 'b', '向量')]
+        exact = _item(1, 9.0, 'exact', '关键词')
+        exact.text = '合同编号 CCXZ-20260424'
+        vector = [_item(1, .9, 'vector-first', '向量'), *common]
+        result, _ = _rrf_fuse(vector, [exact, *common], 3, identifiers=['ccxz-20260424'])
+        self.assertEqual([item.metadata['chunk_id'] for item in result], ['a', 'b', 'exact'])
+
     def test_scores_normalized_to_zero_one_regardless_of_channel(self):
         """BM25 原始分 9.9 的关键词来源，归一化后同样落回 0~1。"""
         vector = [_item(1, 0.91, 'c1', '向量'), _item(2, 0.50, 'c2', '向量')]

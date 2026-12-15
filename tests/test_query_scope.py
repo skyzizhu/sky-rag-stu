@@ -722,12 +722,19 @@ class QueryScopeTests(IngestHarness):
                          (None, "inventory_domain_hint"))
         self.assertEqual(inventory_domain_scope("星云项目资料有哪些？", ""), (None, ""))
         self.assertTrue(inventory_needs_content("项目资料里提到了哪些风险？"))
-        with mock.patch("src.pipeline.get_llm_client") as client, \
+        self.ingest([self.write_note("公开的项目资料。", "project.md", folder="projects/general")],
+                    default_groups=["all"])
+        with mock.patch("src.pipeline.get_llm_client", side_effect=AssertionError("目录盘点应跳过模型")), \
              mock.patch("src.pipeline.get_retriever", side_effect=AssertionError("盘点应走目录通道")):
-            client.return_value.chat.return_value = (json.dumps({"inventory_intent": True}), 0.0)
             result, meta = self.evidence("知识库里有哪些项目资料？")
+            _, listed = self.evidence("请列出知识库里的所有项目资料")
+            _, conflict = self.evidence("项目资料有哪些？", filters={"domain": "learning"})
         self.assertEqual(meta["route"], "catalog")
+        self.assertEqual(meta["coverage"], "complete")
         self.assertEqual(result.filters["domain"], "projects")
+        self.assertEqual({row["source"] for row in result.sources}, {"project.md"})
+        self.assertEqual(listed["route"], "catalog")
+        self.assertEqual(conflict["scope_issue"], "inventory_domain_conflict")
 
     def test_inventory_domain_words_are_not_business_domain_words(self):
         """2026-11-28 概念分离：说「领域」的问句不属于知识板块范围解析。

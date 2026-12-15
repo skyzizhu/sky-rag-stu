@@ -36,7 +36,7 @@ from src.chunker import clean_and_chunk
 from src.config import AppConfig, get_config
 from src.context import build_context, estimate_tokens
 from src.embedding import EmbeddingClient, get_embedding_client
-from src.evidence_support import assess_evidence, deadline_constraint, preserve_deadline_wording
+from src.evidence_support import assess_evidence, deadline_constraint, flag_unverified_citations, preserve_deadline_wording
 from src.document_department import normalize_department, resolve_department
 from src.document_type import normalize_doc_type, resolve_doc_type
 from src.enumeration import (enumeration_route, is_staff_total_question, catalog_time, document_representatives,
@@ -59,8 +59,8 @@ from src.answer_language import resolve_answer_language
 from src.prompt import build_messages
 from src.query_understanding import understand_query
 from src.query_scope import (
-    business_project_roster, conversation_project, extract_scope, inventory_domain_scope, inventory_needs_content,
-    inventory_question_text, is_scope_listing, name_project_in_followup,
+    bare_domain_inventory, business_project_roster, conversation_project, extract_scope, inventory_domain_scope,
+    inventory_needs_content, inventory_question_text, is_scope_listing, name_project_in_followup,
     project_reference, recover_inventory_project, resolve_scope, selected_project_text, unsupported_scope,
 )
 from src.reranker import rerank as rerank_items, rerank_local as rerank_documents_local
@@ -1014,6 +1014,9 @@ def _catalog_evidence(question, filters, cfg, *, file_dates=None):
     return result, meta
 
 
+_INVENTORY_DOMAIN_CONFLICT = "问句指定的知识板块与当前筛选不一致，请调整知识板块后再查询文件清单。"
+
+
 def _project_mentions_evidence(result, filters, types, terms, cfg):
     from src.auth_db import retrieval_acl_revision
 
@@ -1400,6 +1403,15 @@ def query_evidence(
     trace: list = []
     result = QAResult(question=question, answer=None, retrieved=[], context="",
                       sources=[], filters=effective_filters(filters), trace=trace)
+    if len(date_filters) <= 1 and (domain := bare_domain_inventory(question)):
+        if (filters or {}).get("domain") not in (None, "all", domain):
+            result.answer = _INVENTORY_DOMAIN_CONFLICT
+            result.evidence_meta = {"scope_issue": "inventory_domain_conflict",
+                                    "scope_notice": result.answer, "coverage": "not_found"}
+            return result, result.evidence_meta
+        result, meta = _catalog_evidence(question, {**(filters or {}), "domain": domain}, cfg, file_dates=date_filters)
+        meta["inventory_intent"] = True
+        return result, meta
     if project_mentions := parse_project_mentions(question):
         return _project_mentions_evidence(result, {**date_filters, **(filters or {})}, *project_mentions, cfg)
 
@@ -1666,7 +1678,7 @@ def query_evidence(
             "inventory_domain_negated": "文件清单暂不支持按排除条件筛选知识板块，请指定要盘点的知识板块。",
             "inventory_domain_multiple": "这次列举涉及多个知识板块，请指定其中一个知识板块，或分别查询。",
             "inventory_domain_unresolved": "未找到问句指定的知识板块，请核对知识板块名称后再查询文件清单。",
-            "inventory_domain_conflict": "问句指定的知识板块与当前筛选不一致，请调整知识板块后再查询文件清单。",
+            "inventory_domain_conflict": _INVENTORY_DOMAIN_CONFLICT,
         }
         if domain_issue in domain_notices:
             result.answer = domain_notices[domain_issue]
@@ -1743,7 +1755,7 @@ def query_evidence(
     # 由 Query 理解拆成多个子查询，逐个独立检索后合并去重。
     # 不拆分时走原始单查询检索；两种路径产出统一为 result.retrieved 供精排。
     sub_q_lists = [s for s in ((qu.sub_queries if (qu and qu.ok) else []) or []) if s and s.strip()][:4]
-    _sub_top_keys: list[str] = []  # 每个子查询的 Top-1 证据（拆分分支填充，精排后前置）
+    sub_candidates: list[set[str]] = []
     mention_keys: list[str] = []  # 项目提及补全卡（方案 A，组装保底前置）
     if len(sub_q_lists) < 2:
         # 确定性拆分兜底（V3.4 的离线补充）：LLM 未拆分时，「A、B、C…的 X 分别…」
@@ -1815,11 +1827,8 @@ def query_evidence(
         # 全量扩展可能把弱势子问题的关键卡挤出最终名额（实测三文档密码题：
         # 手册的无关章节挤掉了安全制度卡与规格书关键卡）。池配额只保证
         # "进候选池"，这里保证"进上下文"。
-        for sub_items in per_sq_results:
-            if sub_items:
-                key = sub_items[0].metadata.get("chunk_id") or sub_items[0].text[:40]
-                if key not in _sub_top_keys:
-                    _sub_top_keys.append(key)
+        sub_candidates = [{item.metadata.get("chunk_id") or item.text[:40] for item in sub_items[:3]}
+                          for sub_items in per_sq_results if sub_items]
         result.retrieved = pool
 
         trace.append(make_node(
@@ -1843,7 +1852,7 @@ def query_evidence(
             search_query, top_k=recall_k, filters=merged_filters, trace=trace,
             keyword_query=(qu.keyword_query if qu and qu.ok else None),
             use_hybrid=use_hybrid,
-            diagnostics=retrieval_diagnostics,
+            diagnostics=retrieval_diagnostics, original_query=question,
         )
 
     # 渐进式放宽（检索容错）：LLM 推断的过滤条件猜错时可能把正确答案挡在门外——
@@ -1869,7 +1878,7 @@ def query_evidence(
                 search_query, top_k=recall_k, filters=base_filters, trace=None,
                 keyword_query=(qu.keyword_query if qu and qu.ok else None),
                 use_hybrid=use_hybrid,
-                diagnostics=retrieval_diagnostics,
+                diagnostics=retrieval_diagnostics, original_query=question,
             )
             result.filters = effective_filters(base_filters)
             relax_steps.append(f"一级（去 LLM filters）→ 召回 {len(result.retrieved)} 条")
@@ -1881,7 +1890,7 @@ def query_evidence(
                 search_query, top_k=recall_k, filters=no_source_filters, trace=None,
                 keyword_query=(qu.keyword_query if qu and qu.ok else None),
                 use_hybrid=use_hybrid,
-                diagnostics=retrieval_diagnostics,
+                diagnostics=retrieval_diagnostics, original_query=question,
             )
             result.filters = effective_filters(no_source_filters)
             relax_steps.append(f"一级补充（去推断 source）→ 召回 {len(result.retrieved)} 条")
@@ -1915,7 +1924,7 @@ def query_evidence(
                     search_query, top_k=recall_k, filters=relaxed_filters, trace=None,
                     keyword_query=(qu.keyword_query if qu and qu.ok else None),
                     use_hybrid=use_hybrid,
-                    diagnostics=retrieval_diagnostics,
+                    diagnostics=retrieval_diagnostics, original_query=question,
                 )
                 result.filters = effective_filters(relaxed_filters)
                 relax_steps.append(f"二级（去范围键 {sorted(scope_injected_keys)}）→ 召回 {len(result.retrieved)} 条")
@@ -2115,12 +2124,12 @@ def query_evidence(
                            f"约 {enum_ctx_cfg.context_max_tokens} tokens，同文档不限条数")],
         ))
 
-    # 子查询证据保底：精排重排后，把每个子查询的 Top-1 证据提到候选池最前。
-    # 精排按原始整题打分，弱势子问题的最佳证据可能被其他主题的高分卡压到
-    # 名额之外；前置后组装层按顺序选取，各子需求的关键证据必进上下文。
+    # 从每个子查询的领先候选中，选精排后最靠前的证据保底。
     # 项目提及卡（方案 A）同样前置——多事实主导文档扩展会把它们挤出 token 预算
     # （实测：凤凰里程碑在台账提及卡里，被凤凰可研/经营计划的全卡扩展淹没）。
-    guarantee_keys = _sub_top_keys + [k for k in mention_keys if k not in _sub_top_keys]
+    ranked_keys = [it.metadata.get("chunk_id") or it.text[:40] for it in result.retrieved]
+    sub_keys = [next((key for key in ranked_keys if key in candidates), None) for candidates in sub_candidates]
+    guarantee_keys = list(dict.fromkeys(key for key in [*sub_keys, *mention_keys] if key is not None))
     if guarantee_keys and result.retrieved:
         by_key: dict[str, object] = {}
         for it in result.retrieved:
@@ -2135,7 +2144,7 @@ def query_evidence(
                 it.rank = i
             trace.append(make_node(
                 "📌", "子查询证据保底", time_str=now_str(),
-                summary=f"已把 {len(front)} 张关键证据（子查询 Top-1 / 项目提及卡）"
+                summary=f"已把 {len(front)} 张关键证据（子查询领先候选 / 项目提及卡）"
                         "提到候选池最前——精排按整题打分或多事实扩展时，弱势子问题"
                         "与跨项目提及的证据可能被挤出最终名额。",
                 items=[("保底证据", "\n".join(
@@ -2643,7 +2652,7 @@ def answer_stream(
     # 仅检索模式（use_llm=False）不读缓存——它要的是检索结果而非缓存的 LLM 答案
     cache_key = _cache_key(question, top_k, filters or {}, use_query_understanding,
                            use_hybrid, use_rerank, history=archive_history)
-    cache_key = ("enumeration-processing-v2|" + cache_key
+    cache_key = ("retrieval-evidence-v4|" + cache_key
                  + f"|enum={ENUM_RECALL_K},{ENUM_CTX_ITEMS},{ENUM_CTX_TOKENS},"
                    f"{cfg.enum_rerank_docs},{cfg.enum_expand_docs},{cfg.enum_doc_cards}")
     # V3.9.2：检索设置的上下文预算参与缓存键——同一问题在不同预算设置下答案不同，
@@ -2932,6 +2941,12 @@ def answer_stream(
                 if corrected != cleaned:
                     evidence_meta["deadline_wording_corrected"] = True
                     cleaned = corrected
+                cleaned, unchecked = flag_unverified_citations(
+                    cleaned, result.sources, resolve_answer_language(question, history))
+                if unchecked:
+                    evidence_meta["unverified_citations"] = unchecked
+                    if evidence_meta.get("answer_status") == "answered":
+                        evidence_meta["answer_status"] = "partial"
                 ranks = {source["rank"] for source in result.sources}
                 if invalid := sorted(answer_citations(cleaned) - ranks):
                     evidence_meta["invalid_citations"] = invalid
@@ -2982,6 +2997,7 @@ def answer_stream(
                     items=[
                         ("回答状态", evidence_meta["generation_status"]),
                         ("无效引用", str(evidence_meta.get("invalid_citations", []))),
+                        ("引用待核实", str(evidence_meta.get("unverified_citations", []))),
                         ("输出", f"答案 {len(result.answer or '')} 字 · 来源 {len(result.sources)} 条 · "
                          f"总耗时 {result.elapsed.get('total', 0):.2f} 秒"),
                     ],
@@ -2991,7 +3007,8 @@ def answer_stream(
             # V3.8：生成期间知识库被改过（纪元变了）→ 这份答案基于旧数据，不能缓存
             # 自然语言范围依赖实时项目关系及方向名称，主数据变更不经过索引纪元。
             if (not invalidated and complete and text.strip() and cache_allowed
-                    and not (evidence_meta.get("metadata_scope") or evidence_meta.get("invalid_citations"))):
+                    and not (evidence_meta.get("metadata_scope") or evidence_meta.get("invalid_citations")
+                             or evidence_meta.get("unverified_citations"))):
                 _remember_answer(cache_key, result, username)
 
     return result, _generate()

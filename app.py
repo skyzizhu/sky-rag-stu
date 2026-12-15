@@ -2148,8 +2148,7 @@ def show_answer_sources(result) -> None:
             # 停止原因与批次统计细节保留在「处理过程」调试时间线里，回答正文的诚实说明不动。
             if stage2.get("fallback") or cov == "partial":
                 key = "sources.coverage.note.fallback" if stage2.get("fallback") else "sources.coverage.note"
-                st.caption(t(key, n=stage2.get("items", 0),
-                             b=stage2.get("valid_batches", 0), r=stage2.get("rounds", 0)))
+                st.caption(t(key, n=stage2.get("items", 0)))
             else:
                 st.caption(t("sources.processing", n=stage2.get("items", 0),
                              b=stage2.get("valid_batches", 0), r=stage2.get("rounds", 0)))

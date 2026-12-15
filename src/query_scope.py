@@ -345,6 +345,22 @@ _DOMAIN_LEAD = re.compile(
 _DOMAIN_EXCLUSION = re.compile(r"除(?:去|了)?|排除|剔除|不含|不包括|以外|之外|\b(?:except|excluding|without)\b", re.I)
 
 
+def bare_domain_inventory(question: str) -> str | None:
+    """Recognize a request consisting only of a listing phrase and a document domain name."""
+    from src.domains import resolve_code
+
+    text = unicodedata.normalize("NFKC", question).strip().rstrip("?!.。 ")
+    label = r".{1,60}?(?:资料|資料|文件|文档|文檔)"
+    where = r"(?:知[识識][库庫](?:[里裡内內中])?的?\s*)?"
+    listing = r"(?:有(?:哪些|什么|甚麼|什麼)|都有(?:哪些|什么|甚麼|什麼))"
+    command = r"(?:[盘盤][点點](?:一下)?|列出|列[举舉])"
+    match = re.fullmatch(rf"(?:[请請]\s*)?{where}(?:{listing}|{command}\s*{where})\s*"
+                         rf"(?:全部|所有)?\s*({label})", text)
+    if not match:
+        match = re.fullmatch(rf"{where}({label})\s*{listing}", text)
+    return resolve_code(match[1]) if match else None
+
+
 def inventory_domain_scope(text: str, hint: str | None) -> tuple[str | None, str]:
     """Read domain constraints from the question. The model hint may confirm, but cannot supply, a scope."""
     from src.domains import load_domains, resolve_code
@@ -357,14 +373,17 @@ def inventory_domain_scope(text: str, hint: str | None) -> tuple[str | None, str
             if name:
                 key = unicodedata.normalize("NFKC", name).casefold()
                 aliases.setdefault(key, set()).add(code)
-    names = "|".join(re.escape(name) for name in sorted(aliases, key=len, reverse=True))
+    # Accept legacy short names in explicit folder/file phrases, but not as bare display names.
+    legacy = {name: code for name, code in _FOLDER_DOMAINS if code in aliases and name not in aliases}
+    explicit_aliases = {**{name: {code} for name, code in legacy.items()}, **aliases}
+    names = "|".join(re.escape(name) for name in sorted(explicit_aliases, key=len, reverse=True))
     explicit = re.compile(
         rf"(?<![a-z0-9_-])(?P<name>{names})(?![a-z0-9_-])[」』”》\"]?\s*"
         rf"(?:{_DOMAIN_QUALIFIER}|(?=的?\s*(?:{_DOMAIN_FOLLOW})))",
         re.I,
     )
     matches = [m for m in explicit.finditer(text) if not m.start() or _DOMAIN_LEAD.search(text[:m.start()])]
-    codes = {code for match in matches for code in aliases[match["name"].casefold()]}
+    codes = {code for match in matches for code in explicit_aliases[match["name"].casefold()]}
     if not codes and not inventory_needs_content(text):
         # 板块用业务化显示名（如「项目资料」）后，问句常直接以名字收尾
         # （「知识库里有哪些项目资料？」），不满足「名字＋板块/文件后缀」结构。
@@ -393,7 +412,10 @@ def inventory_domain_scope(text: str, hint: str | None) -> tuple[str | None, str
     code = next(iter(codes), None)
     if hint:
         label = unicodedata.normalize("NFKC", hint)
-        confirmed = resolve_code(label) or resolve_code(re.sub(rf"{_DOMAIN_QUALIFIER}$", "", label).strip())
+        base = re.sub(rf"{_DOMAIN_QUALIFIER}$", "", label).strip()
+        confirmed = resolve_code(label) or resolve_code(base)
+        if not confirmed and any(match["name"].casefold() == base.casefold() for match in matches):
+            confirmed = legacy.get(base.casefold())
         if confirmed != code or not code:
             return None, "inventory_domain_hint"
     elif hint is None:
