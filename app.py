@@ -109,6 +109,7 @@ from src.sessions import (
 )  # noqa: E402
 from src.vector_store import VectorStoreError, get_vector_store  # noqa: E402
 from src.form_hint_i18n import apply_form_hint_language  # noqa: E402
+from src.sidebar_nav_expand import render_sidebar_nav_expander  # noqa: E402
 
 st.set_page_config(page_title="长城互联网 · 企业知识库 · 智能检索问答",
                    page_icon="static/gw_logo.png", layout="wide")
@@ -4068,6 +4069,9 @@ with st.sidebar:
     # V3.9.1：把 Streamlit 内置英文表单提示（Press Enter to submit form 等）
     # 按当前界面语言替换——所有页面共用侧边栏，这里挂一次全局生效
     apply_form_hint_language(current_language())
+    # V3.9.2：Streamlit 1.67 只渲染前 10 个导航项、其余折叠进被 CSS 隐藏的
+    # 「View N more」按钮（插件管理曾因此从导航里消失）——挂自动展开观察器保持平铺
+    render_sidebar_nav_expander()
     with st.container(key="sidebar_brand"):
         st.markdown(
             f"""
