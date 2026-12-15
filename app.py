@@ -3987,7 +3987,7 @@ _PARAM_UNIT_KEYS = {
     "ENUM_RECALL_K": "params.unit.items", "ENUM_CTX_ITEMS": "params.unit.items",
     "ENUM_CTX_TOKENS": "params.unit.tokens", "ENUM_RERANK_DOCS": "params.unit.docs",
     "ENUM_EXPAND_DOCS": "params.unit.docs", "ENUM_DOC_CARDS": "params.unit.cards",
-    "ENUM_CATALOG_DOCS": "params.unit.docs", "ENUM_CATALOG_POINTS": "params.unit.points",
+    "ENUM_CATALOG_DOCS": "params.unit.docs", "ENUM_CATALOG_POINTS": "params.unit.items",
     "ENUM_MAX_ROUNDS": "params.unit.rounds", "ENUM_QUERIES_PER_ROUND": "params.unit.items",
     "ENUM_NO_NEW_ROUNDS": "params.unit.rounds", "ENUM_MAX_CALLS": "params.unit.calls",
     "ENUM_MAX_SECONDS": "params.unit.seconds", "ENUM_MAX_TOKENS": "params.unit.tokens",
