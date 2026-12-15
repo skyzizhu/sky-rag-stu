@@ -3518,8 +3518,7 @@ def _show_ingest_result(summary, include_dir_status: bool = True):
               t("common.department"): str(r.get("department") or "").strip() or t("department.unspecified"),
               t("visibility.level"): _visibility_label(r.get("classification")),
               t("ingest.col.status"): r["status"], t("ingest.col.chunks"): r["chunks"],
-              t("version.col.declared"): r.get("document_version") or t("version.empty"),
-              # 核对列：有真实版本号时随状态一起展示（V3.0 · 仅文件名），无号只剩状态词
+              # 文档声明版本并入「版本核对」列（V号 · 状态），无号只剩状态词
               t("version.col.status"):
                   (f"V{(v := (r.get('document_version') or '').strip())} · "
                    f"{t('version.state.' + r.get('document_version_status', 'unavailable'))}"
@@ -3802,8 +3801,8 @@ def page_manage():
                     "Domain": domain_label(d["domain"]),
                     "Topic": ", ".join(d["topic"]) or "-",
                     "Groups": ", ".join(d.get("allowed_groups", []) or []),
-                    "Version": d["version"],
-                    t("version.col.declared"): d.get("document_version") or t("version.empty"),
+                    t("version.col.revision"): d["version"],
+                    # 文档声明版本并入「版本核对」列（V号 · 状态），列表不再单独展示
                     t("version.col.status"): f"V{_declared} · {_state}" if _declared else _state,
                     t("visibility.level"): _visibility_label(d.get("classification")),
                     "Status": d["status"], t("manage.col.chunks"): d["chunks"],
@@ -3862,7 +3861,7 @@ def page_manage():
             },
             disabled=[t("manage.col.file"), t("manage.col.path"), t("manage.col.type"), t("common.doc_type"),
                       t("common.department"), t("common.project"), t("common.business_direction"), "Domain",
-                      "Topic", "Groups", "Version", t("version.col.declared"),
+                      "Topic", "Groups", t("version.col.revision"),
                       t("version.col.status"), t("visibility.level"), "Status", t("manage.col.chunks"),
                       t("manage.col.url")],
         )

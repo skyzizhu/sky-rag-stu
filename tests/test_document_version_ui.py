@@ -47,8 +47,10 @@ class VersionUiStructureTests(TestCase):
         doc = dict(document_id="d", source="plan.md", path="plan.md", domain="projects", category="test",
                    topic=[], version="1.0", status="active", chunks=1, document_version="1.3", document_version_status="declared")
         result = values["_row"](doc)
-        self.assertEqual(result["version.col.declared"], "1.3")
-        # 2026-12-15：核对列有真实版本号时随状态一起展示
+        # 2026-12-15：列表只保留「入库版本」与「版本核对」，声明版本并入核对列
+        self.assertNotIn("version.col.declared", result)
+        self.assertEqual(result["version.col.revision"], "1.0")
+        # 核对列有真实版本号时随状态一起展示
         self.assertEqual(result["version.col.status"], "V1.3 · version.state.declared")
         no_version = dict(doc, document_version="")
         self.assertEqual(values["_row"](no_version)["version.col.status"], "version.state.declared")
@@ -56,7 +58,8 @@ class VersionUiStructureTests(TestCase):
                     and n.func.attr == "data_editor" for kw in n.keywords if kw.arg == "disabled"]
         self.assertTrue(disabled)
         text = ast.unparse(disabled[0])
-        self.assertIn("version.col.declared", text)
+        self.assertNotIn("version.col.declared", text)
+        self.assertIn("version.col.revision", text)
         self.assertIn("version.col.status", text)
 
 
@@ -96,7 +99,7 @@ class DocumentVersionUiTests(IngestHarness):
 
     def test_conflict_list_and_unrelated_save_does_not_confirm(self):
         at = self.open()
-        self.assertIn("文档声明版本", at.dataframe[0].value.columns)
+        self.assertIn("版本核对", at.dataframe[0].value.columns)
         self.assertEqual(at.dataframe[0].value["版本核对"].iloc[0], "待人工确认")
         self.select(at)
         self.assertTrue(any("冲突" in e.value for e in at.warning))
