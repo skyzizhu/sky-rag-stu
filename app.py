@@ -3980,21 +3980,55 @@ def page_system_status():
 
 
 # ---------------------------------------------------------------- 页面 8：参数总览
+# 数值参数的量词（参数总览「当前值」列拼在数字后，让数值自解释）：
+# 条=检索条数/记录数，份=文档，张=知识卡片，轮=补查/对话轮，次=模型调用，
+# 秒=时长，点=向量库 points，tokens=token 预算。布尔与文本类参数不带量词。
+_PARAM_UNIT_KEYS = {
+    "ENUM_RECALL_K": "params.unit.items", "ENUM_CTX_ITEMS": "params.unit.items",
+    "ENUM_CTX_TOKENS": "params.unit.tokens", "ENUM_RERANK_DOCS": "params.unit.docs",
+    "ENUM_EXPAND_DOCS": "params.unit.docs", "ENUM_DOC_CARDS": "params.unit.cards",
+    "ENUM_CATALOG_DOCS": "params.unit.docs", "ENUM_CATALOG_POINTS": "params.unit.points",
+    "ENUM_MAX_ROUNDS": "params.unit.rounds", "ENUM_QUERIES_PER_ROUND": "params.unit.items",
+    "ENUM_NO_NEW_ROUNDS": "params.unit.rounds", "ENUM_MAX_CALLS": "params.unit.calls",
+    "ENUM_MAX_SECONDS": "params.unit.seconds", "ENUM_MAX_TOKENS": "params.unit.tokens",
+    "ENUM_BATCH_TOKENS": "params.unit.tokens", "ENUM_OUTPUT_TOKENS": "params.unit.tokens",
+    "ENUM_PAGE_CARDS": "params.unit.cards", "ENUM_MAX_CARDS": "params.unit.cards",
+    "ENUM_MAX_DOCUMENTS": "params.unit.docs", "ENUM_MAX_ITEMS": "params.unit.items",
+    "CHAT_CONTEXT_MAX_TOKENS": "params.unit.tokens", "CHAT_RECENT_TURNS": "params.unit.rounds",
+    "CHAT_SUMMARY_TOKENS": "params.unit.tokens", "CHAT_SUMMARY_TRIGGER_TOKENS": "params.unit.tokens",
+    "CHAT_RECALL_MESSAGES": "params.unit.items",
+    "mcp_top_k_default": "params.unit.items", "mcp_top_k_max": "params.unit.items",
+    "mcp_evidence_tokens_default": "params.unit.tokens", "mcp_evidence_tokens_max": "params.unit.tokens",
+}
+
+
+def _fmt_param_value(value, unit_key=None):
+    """参数总览「当前值」的展示格式：数值拼量词，布尔保持 true/false 小写，文本原样。"""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if unit_key and isinstance(value, (int, float)):
+        return f"{value:g} {t(unit_key)}"
+    return str(value)
+
+
 def page_params_overview():
     st.markdown(f'<div class="section-title">{t("params.title")}</div>', unsafe_allow_html=True)
     st.subheader(t("params.group.general"))
     # 高度 = (行数 + 表头) × 行高：按组展开，避免在表格内部滚动。
     params_rows = [
-        (t("params.chunk_size"), cfg.chunk_size, t("params.chunk_size.note")),
-        (t("params.chunk_overlap"), cfg.chunk_overlap, t("params.chunk_overlap.note")),
-        (t("params.top_k"), st.session_state["top_k"], t("params.top_k.note")),
-        (t("params.context_tokens"), st.session_state["context_max_tokens"], t("params.context_tokens.note")),
-        (t("params.per_doc"), st.session_state["context_max_per_doc"], t("params.per_doc.note")),
-        (t("params.context_max_tokens"), cfg.context_max_tokens, t("params.context_max_tokens.note")),
-        (t("params.llm_max_tokens"), cfg.llm_max_tokens, t("params.llm_max_tokens.note")),
-        (t("params.rerank_recall_k"), cfg.rerank_recall_k, t("params.rerank_recall_k.note")),
+        (t("params.chunk_size"), cfg.chunk_size, t("params.chunk_size.note"), "params.unit.chars"),
+        (t("params.chunk_overlap"), cfg.chunk_overlap, t("params.chunk_overlap.note"), "params.unit.chars"),
+        (t("params.top_k"), st.session_state["top_k"], t("params.top_k.note"), "params.unit.items"),
+        (t("params.context_tokens"), st.session_state["context_max_tokens"], t("params.context_tokens.note"),
+         "params.unit.tokens"),
+        (t("params.per_doc"), st.session_state["context_max_per_doc"], t("params.per_doc.note"),
+         "params.unit.items"),
+        (t("params.context_max_tokens"), cfg.context_max_tokens, t("params.context_max_tokens.note"),
+         "params.unit.tokens"),
+        (t("params.llm_max_tokens"), cfg.llm_max_tokens, t("params.llm_max_tokens.note"), "params.unit.tokens"),
+        (t("params.rerank_recall_k"), cfg.rerank_recall_k, t("params.rerank_recall_k.note"), "params.unit.items"),
         (t("params.temperature"), cfg.llm_temperature, t("params.temperature.note")),
-        (t("params.max_per_doc"), cfg.context_max_per_doc, t("params.max_per_doc.note")),
+        (t("params.max_per_doc"), cfg.context_max_per_doc, t("params.max_per_doc.note"), "params.unit.items"),
         (t("params.embedding"), cfg.embedding_model, t("params.embedding.note")),
         (t("params.llm"), cfg.llm_model or t("params.llm.unconfigured"), t("params.llm.note")),
         (t("params.rerank_backend"), cfg.rerank_backend, t("params.rerank_backend.note")),
@@ -4004,10 +4038,14 @@ def page_params_overview():
         (t("params.collection"), cfg.qdrant_collection, t("params.collection.note")),
     ]
     def _show_parameters(rows):
+        formatted = []
+        for name, value, note, *extra in rows:
+            unit_key = extra[0] if extra else None
+            formatted.append({t("params.col.name"): name,
+                              t("params.col.value"): _fmt_param_value(value, unit_key),
+                              t("params.col.note"): note})
         st.dataframe(
-            [{t("params.col.name"): name,
-              t("params.col.value"): str(value).lower() if isinstance(value, bool) else str(value),
-              t("params.col.note"): note} for name, value, note in rows],
+            formatted,
             height=(len(rows) + 1) * 35 + 3,
             width="stretch", hide_index=True,
         )
@@ -4021,7 +4059,8 @@ def page_params_overview():
         ("mcp_evidence_tokens_default", MCP_SEARCH_DEFAULT_TOKENS),
         ("mcp_evidence_tokens_max", MCP_SEARCH_MAX_TOKENS),
     ]
-    _show_parameters([(mcp_param_text(f"params.{key}.label"), value, mcp_param_text(f"params.{key}.note"))
+    _show_parameters([(mcp_param_text(f"params.{key}.label"), value, mcp_param_text(f"params.{key}.note"),
+                       _PARAM_UNIT_KEYS.get(key))
                       for key, value in mcp_values])
     st.caption(mcp_param_text("params.mcp.caption"))
 
@@ -4036,7 +4075,8 @@ def page_params_overview():
         ("ENUM_CATALOG_DOCS", cfg.enum_catalog_docs),
         ("ENUM_CATALOG_POINTS", cfg.enum_catalog_points),
     ]
-    _show_parameters([(f"{t('params.' + key + '.label')} {key}", value, t("params." + key + ".note"))
+    _show_parameters([(f"{t('params.' + key + '.label')} {key}", value, t("params." + key + ".note"),
+                       _PARAM_UNIT_KEYS.get(key))
                       for key, value in enumeration_values])
     st.caption(t("params.enumeration.caption"))
 
@@ -4048,13 +4088,13 @@ def page_params_overview():
         "ENUM_MAX_DOCUMENTS", "ENUM_MAX_ITEMS",
     )
     _show_parameters([(f"{t('params.' + key + '.label')} {key}", getattr(cfg, key.lower()),
-                       t("params." + key + ".note")) for key in processing_keys])
+                       t("params." + key + ".note"), _PARAM_UNIT_KEYS.get(key)) for key in processing_keys])
     st.caption(t("params.processing.caption"))
     st.subheader(t("params.group.conversation"))
     conversation_keys = ("CHAT_CONTEXT_MAX_TOKENS", "CHAT_RECENT_TURNS", "CHAT_SUMMARY_TOKENS",
                          "CHAT_SUMMARY_TRIGGER_TOKENS", "CHAT_RECALL_MESSAGES")
     _show_parameters([(f"{t('params.' + key + '.label')} {key}", getattr(cfg, key.lower()),
-                       t("params." + key + ".note")) for key in conversation_keys])
+                       t("params." + key + ".note"), _PARAM_UNIT_KEYS.get(key)) for key in conversation_keys])
     st.caption(t("params.conversation.caption"))
     st.caption(t("params.caption"))
 
