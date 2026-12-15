@@ -4016,8 +4016,8 @@ def page_params_overview():
     st.subheader(t("params.group.general"))
     # 高度 = (行数 + 表头) × 行高：按组展开，避免在表格内部滚动。
     params_rows = [
-        (t("params.chunk_size"), cfg.chunk_size, t("params.chunk_size.note"), "params.unit.chars"),
-        (t("params.chunk_overlap"), cfg.chunk_overlap, t("params.chunk_overlap.note"), "params.unit.chars"),
+        (t("params.chunk_size"), cfg.chunk_size, t("params.chunk_size.note"), "params.unit.tokens"),
+        (t("params.chunk_overlap"), cfg.chunk_overlap, t("params.chunk_overlap.note"), "params.unit.tokens"),
         (t("params.top_k"), st.session_state["top_k"], t("params.top_k.note"), "params.unit.items"),
         (t("params.context_tokens"), st.session_state["context_max_tokens"], t("params.context_tokens.note"),
          "params.unit.tokens"),
