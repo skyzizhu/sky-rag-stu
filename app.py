@@ -70,6 +70,7 @@ from src.manage import (  # noqa: E402
 )
 from src.web_fetcher import read_snapshot_origin  # noqa: E402  # 识别网页快照（管理页）
 from src import domains as domain_reg  # noqa: E402  # V3.8 知识板块注册表（编号=数据身份，名称仅显示）
+from src.ftp_i18n import ft, import_result as ftp_result, problem_text as ftp_problem
 from src.i18n import (  # noqa: E402
     FOLLOW_SYSTEM,
     LANGUAGE_ORDER,
@@ -235,6 +236,10 @@ def confirm_logout() -> None:
             'parent.location.reload();'
             '}catch(e){parent.location.reload();}</script>', height=0)
         st.session_state["auth_user"] = None
+        for key in list(st.session_state):
+            if key.startswith("ftp_"):
+                st.session_state.pop(key, None)
+        st.session_state.pop("my_ingest_job_id", None)
         st.session_state["messages"] = []
         st.session_state["session_id"] = new_session_id()
         st.session_state["conversation_state"] = {}
@@ -340,6 +345,8 @@ def _render_single_document_management(d: dict, project_catalog: dict) -> None:
             unsafe_allow_html=True,
         )
         st.caption(t("manage.detail.cards", id=d["document_id"], n=d["chunks"]))
+        if ftp := d.get("ftp_origin"):
+            st.text(f"{ft('source')}　{ftp['server']}　{ftp['path']}")
         st.caption(t("version.detail", value=d.get("document_version") or t("version.empty"),
                      source=t("version.manual") if d.get("document_version_source") == "manual"
                      else d.get("document_version_source") or "—"))
@@ -1812,6 +1819,9 @@ def auth_gate() -> bool:
                 signed_in[field] = user.get(field)
             return True
         st.session_state.pop("auth_user", None)
+        for key in list(st.session_state):
+            if key.startswith("ftp_"):
+                st.session_state.pop(key, None)
 
     # 浏览器访问前台的 host（含端口）——供持久化 iframe 拼认证服务地址
     global front_host_global
@@ -2561,6 +2571,9 @@ def page_upload():
     _has_web = is_installed("web_fetcher")
     if _has_web:
         _tabs.append(t("upload.tab.web"))
+    _has_ftp = is_installed("ftp_import")
+    if _has_ftp:
+        _tabs.append(t("upload.tab.ftp"))
     _tab_objs = st.tabs(_tabs)
     tab_files = _tab_objs[0]
     tab_dir = _tab_objs[1]
@@ -2849,6 +2862,77 @@ def page_upload():
             _ingest_live_panel()
 
 
+    if _has_ftp:
+        with _tab_objs[-1]:
+            _ftp_import_tab(project_catalog)
+            _ingest_live_panel()
+
+
+def _ftp_import_tab(project_catalog):
+    from src import ftp_picker
+
+    batch = ftp_picker.pick(st, _session_username())
+    if not batch:
+        return
+    files, origins = batch
+    st.subheader(t("upload.attribution"))
+    with st.container(border=True):
+        codes = [code for code in domain_reg.enabled_codes() if code != "archive"]
+        left, right = st.columns(2)
+        with left:
+            domain = _upload_domain(codes, "ftp_domain", "projects", t("upload.domain"))
+        with right:
+            project = _upload_project(project_catalog, "ftp_project", "ftp_domain", codes)
+        left, right = st.columns(2)
+        doc_type = left.text_input(t("doc_type.default"), max_chars=80, key="ftp_doc_type")
+        options = document_department_options()
+        department = right.selectbox(t("department.default"), options, key="ftp_department",
+            index=options.index(default_document_department(options)),
+            format_func=lambda v: v or t("department.unspecified"))
+        acl = render_visibility_selector("ftp")
+        st.caption(ft("access"))
+    if not acl:
+        return
+    groups, users = acl["allowed_groups"], acl["allowed_users"]
+    try:
+        _validate_upload_visibility(groups, users)
+        department = normalize_department(department) or None
+        doc_type = normalize_doc_type(doc_type) or None
+    except ValueError as exc:
+        st.error(ftp_problem(exc))
+        return
+    plan = _plan_frontend_upload(files, domain, groups, users, doc_type, department, project,
+                                 ftp_origins=origins)
+    if not plan:
+        return
+    choices = {}
+    signature = content_hash(repr((origins, plan, groups, users, project, department, doc_type)).encode())
+    for index, decision in enumerate(plan):
+        if not decision.needs_confirmation:
+            # An untracked file on disk must never be silently overwritten by an import.
+            if decision.action == NEW_VERSION:
+                decision.action, decision.options = COPY, [COPY]
+                st.text(ft("copy", name=decision.name))
+            continue
+        st.text(decision.name)
+        st.caption(_conflict_reason(decision))
+        default = next((a for a in (SKIP, COPY, NEW) if a in decision.options), decision.action)
+        choices[index] = st.radio(ft("action"), decision.options, index=decision.options.index(default),
+                                  format_func=_action_label, key=f"ftp_choice_{signature}_{index}")
+    # A changed plan or ACL invalidates an earlier click during a rerun.
+    if st.button(ft("confirm"), key=f"ftp_confirm_{signature}", type="primary",
+                 disabled=_ingest_busy(), width="stretch"):
+        require_perm("upload")
+        if not is_installed("ftp_import"):
+            ftp_picker.clear(st)
+            st.rerun()
+        if _launch_upload_job(files, plan, choices, groups, default_doc_type=doc_type,
+                              default_department=department, default_project_id=project,
+                              default_allowed_users=users, ftp_origins=origins):
+            ftp_picker.discard_batch(st, submitted=True)
+            st.rerun()
+
+
 def _launch_web_job(web_url, web_domain, web_groups, web_allowed_users,
                     web_doc_type, web_department, web_project) -> None:
     """添加网页入库：后台线程抓取 → 解析 → 入库，页面只读任务状态。"""
@@ -2917,7 +3001,7 @@ def _new_ingest_audit(entry, items, domain, groups, users, doc_type, department,
                        })
 
 
-def _plan_frontend_upload(files, target_dir, groups, users, doc_type, department, project_id):
+def _plan_frontend_upload(files, target_dir, groups, users, doc_type, department, project_id, *, ftp_origins=None):
     from src.project_directories import INFO_NAME, other_project_paths, preview_directory
 
     try:
@@ -2930,7 +3014,11 @@ def _plan_frontend_upload(files, target_dir, groups, users, doc_type, department
                             blocked_paths=_upload_blocked_paths(ledger) | other_project_paths(ledger, project_id))
     except (ApiException, VectorStoreError, OSError, ValueError) as exc:
         items = [IngestItem(name, source_path=name, bytes=len(data)) for name, data in files]
-        with _new_ingest_audit("file", items, target_dir, groups, users, doc_type, department, project_id) as audit:
+        if ftp_origins:
+            for item, origin in zip(items, ftp_origins):
+                item.source_path = f"ftp://{origin['server']}{origin['path']}"
+        with _new_ingest_audit("file", items, target_dir, groups, users, doc_type, department, project_id,
+                               **({"plugin": "ftp_import"} if ftp_origins else {})) as audit:
             audit.fail("preflight")
         _show_management_error(exc)
         return None
@@ -3024,6 +3112,10 @@ def _ingest_live_panel():
     job = ingest_jobs.current() or ingest_jobs.get(st.session_state.get("my_ingest_job_id"))
     if job is None:
         return
+    if job.clear_target == "ftp" and job.username != _session_username():
+        if job.status == "running":
+            st.caption(t("ingest.job.other_session"))
+        return
     if job.status == "running":
         frac = _job_fraction(job)
         pct = int(round(frac * 100))
@@ -3054,9 +3146,9 @@ def _ingest_live_panel():
     if job.message:
         st.success(job.message)
     if job.error:
-        st.error(job.error)
+        st.error(ftp_result(job.error) if job.clear_target == "ftp" else job.error)
     for note in job.notes:
-        st.caption(note)
+        st.caption(ftp_result(note) if job.clear_target == "ftp" else note)
 
 
 def _handle_start_upload(uploads, target_dir: str, groups, *, default_doc_type: str | None = None,
@@ -3091,14 +3183,20 @@ def _handle_start_upload(uploads, target_dir: str, groups, *, default_doc_type: 
 
 def _launch_upload_job(files, plan, choices, groups, *, default_doc_type: str | None = None,
                        default_department: str | None = None, default_project_id: int | None = None,
-                       default_allowed_users: list[str] | None = None) -> None:
+                       default_allowed_users: list[str] | None = None, ftp_origins=None) -> bool:
     """把写盘 + 向量化放进后台线程执行；主线程立刻返回，页面只读任务状态。
     在主线程构造好一切（文件字节 / 审计对象 / 归属设置），线程内零 st.* 调用。"""
     items = [IngestItem(name, source_path=name, path=decision.target, bytes=len(data))
              for decision, (name, data) in zip(plan, files)]
     domain = items[0].path.split("/", 1)[0] if items else ""
+    if ftp_origins is not None:
+        if len(ftp_origins) != len(files) or len(items) != len(files):
+            raise ValueError(ft("mismatch"))
+        for item, origin in zip(items, ftp_origins):
+            item.source_path = f"ftp://{origin['server']}{origin['path']}"
     audit = _new_ingest_audit("file", items, domain, groups, default_allowed_users,
-                              default_doc_type, default_department, default_project_id)
+                              default_doc_type, default_department, default_project_id,
+                              **({"plugin": "ftp_import"} if ftp_origins else {}))
     label = "、".join(name for name, _ in files)[:80]
     username = _session_username()
     knowledge_dir = cfg.knowledge_dir
@@ -3133,11 +3231,18 @@ def _launch_upload_job(files, plan, choices, groups, *, default_doc_type: str | 
                         knowledge_dir, domain, default_project_id,
                         expected=(knowledge_dir / plan[0].target).parent,
                         username=username)
+                saved_origins = {}
+
+                def saved(index, dest):
+                    audit.saved(index, dest)
+                    if ftp_origins:
+                        saved_origins[str(dest.resolve())] = ftp_origins[index]
+
                 with destination:
                     to_ingest, skipped = execute_uploads(
                         plan, files, knowledge_dir, choices,
                         blocked_paths=blocked_paths,
-                        on_saved=audit.saved, on_skipped=audit.skip)
+                        on_saved=saved, on_skipped=audit.skip)
             except (OSError, ValueError) as exc:
                 audit.stage = f"save: {type(exc).__name__}"
                 job.status, job.error = "failed", str(exc)
@@ -3152,6 +3257,9 @@ def _launch_upload_job(files, plan, choices, groups, *, default_doc_type: str | 
                     default_doc_type=doc_type, default_department=department,
                     default_project_id=default_project_id,
                     default_allowed_users=default_allowed_users, owner=username,
+                    **({"ftp_origins": saved_origins,
+                        "doc_type_paths": {k: v["path"].lstrip("/") for k, v in saved_origins.items()}}
+                       if saved_origins else {}),
                     progress=lambda stage, done, total, cur: ingest_jobs.update(
                         job, phase=stage, done=done, total=total, current=cur))
             except (LLMError, VectorStoreError, EmbeddingError) as exc:
@@ -3173,11 +3281,12 @@ def _launch_upload_job(files, plan, choices, groups, *, default_doc_type: str | 
                 job.notes = [_friendly_file_error(f) for f in summary.failed_files]
 
     try:
-        job = ingest_jobs.start(label, username, "upload", work)
+        job = ingest_jobs.start(label, username, "ftp" if ftp_origins else "upload", work)
     except RuntimeError:
         st.warning(t("upload.ingest.running"))
-        return
+        return False
     st.session_state["my_ingest_job_id"] = job.id
+    return True
 
 
 def _render_upload_confirmation(uploads, target_dir: str, groups, *,
@@ -3410,12 +3519,16 @@ def _show_ingest_result(summary, include_dir_status: bool = True):
               t("visibility.level"): _visibility_label(r.get("classification")),
               t("ingest.col.status"): r["status"], t("ingest.col.chunks"): r["chunks"],
               t("version.col.declared"): r.get("document_version") or t("version.empty"),
-              t("version.col.status"): t("version.state." + r.get("document_version_status", "unavailable")),
+              # 核对列：有真实版本号时随状态一起展示（V3.0 · 仅文件名），无号只剩状态词
+              t("version.col.status"):
+                  (f"V{(v := (r.get('document_version') or '').strip())} · "
+                   f"{t('version.state.' + r.get('document_version_status', 'unavailable'))}"
+                   if v else t("version.state." + r.get("document_version_status", "unavailable"))),
               t("version.source"): r.get("document_version_source") or "—"}
              for r in summary.file_rows],
             width="stretch", hide_index=True)
     for f in summary.failed_files:
-        st.warning(f)
+        st.warning(ftp_result(f))
 
     if not include_dir_status:
         return  # 后台任务面板里不渲染 knowledge/ 目录现状——任务结束后的 2 秒轮询会反复查询
@@ -3672,6 +3785,11 @@ def page_manage():
             origin = origins.get(d["path"]) or {}
             file_cell = ("🌐 " if origin else "") + str(d["source"])
             project = project_catalog.get(d.get("project_id"), {})
+            # 版本核对列：有真实版本号时随状态一起展示（V1.3 · 明确声明），无号只剩状态词。
+            # 注意：本函数被 tests/test_document_version_ui.py 以 AST 单独抽取执行，
+            # 这里只能引用 t/domain_label/origins/selected，不得调用模块级辅助函数。
+            _state = t("version.state." + d.get("document_version_status", "unavailable"))
+            _declared = (d.get("document_version") or "").strip()
             return {"_id": d["document_id"], t("manage.col.select"): d["document_id"] in selected,
                     t("manage.col.file"): file_cell, t("manage.col.type"): "web" if origin
                     else str(d.get("file_type") or "").upper(),
@@ -3686,7 +3804,7 @@ def page_manage():
                     "Groups": ", ".join(d.get("allowed_groups", []) or []),
                     "Version": d["version"],
                     t("version.col.declared"): d.get("document_version") or t("version.empty"),
-                    t("version.col.status"): t("version.state." + d.get("document_version_status", "unavailable")),
+                    t("version.col.status"): f"V{_declared} · {_state}" if _declared else _state,
                     t("visibility.level"): _visibility_label(d.get("classification")),
                     "Status": d["status"], t("manage.col.chunks"): d["chunks"],
                     t("manage.col.url"): (origin.get("url") or None)}
@@ -4157,14 +4275,18 @@ def page_plugins():
     # V3.7.2 插件管理权限：人人可查看；安装/卸载需要 plugins 权限
     _pu = st.session_state.get("auth_user") or {}
     can_manage_plugins = "plugins" in (_pu.get("permissions") or [])
-    st.caption(t("plugin.caption") if can_manage_plugins else t("plugin.caption.viewonly"))
-
     installed = get_installed_plugins()
+    if not can_manage_plugins and "upload" in (_pu.get("permissions") or []) and "ftp_import" in installed:
+        st.caption(ft("permission"))
+    else:
+        st.caption(t("plugin.caption") if can_manage_plugins else t("plugin.caption.viewonly"))
 
     for pid, info in PLUGIN_REGISTRY.items():
         is_on = pid in installed
-        with st.expander(f"{info['name']}　{t('plugin.installed') if is_on else t('plugin.not_installed')}"):
-            st.markdown(t("plugin.desc", v=info["description"]))
+        name = ft("plugin") if pid == "ftp_import" else info["name"]
+        description = ft("description") if pid == "ftp_import" else info["description"]
+        with st.expander(f"{name}　{t('plugin.installed') if is_on else t('plugin.not_installed')}"):
+            st.markdown(t("plugin.desc", v=description))
             st.markdown(t("plugin.version", v=info["version"], m=info["module"]))
 
             c1, c2 = st.columns(2)
@@ -4173,8 +4295,11 @@ def page_plugins():
                              disabled=not can_manage_plugins):
                     uninstall_plugin(pid)
                     st.rerun()
-                if c1.button(t("plugin.installed"), disabled=True, width="stretch", key=f"inst_{pid}"):
-                    pass
+                if pid == "ftp_import" and "upload" in (_pu.get("permissions") or []):
+                    from src import ftp_site_admin
+                    ftp_site_admin.render(st, c1, _session_username())
+                else:
+                    c1.button(t("plugin.installed"), disabled=True, width="stretch", key=f"inst_{pid}")
             else:
                 if c1.button(t("plugin.install"), key=f"install_{pid}", width="stretch",
                              type="primary", disabled=not can_manage_plugins):
@@ -5112,6 +5237,22 @@ employee_nav[t("nav.group.settings")] = settings_pages
 employee_nav[t("nav.group.plugins")] = [plugins_page]
 pg = st.navigation(employee_nav)
 
+if st.session_state.get("ftp_trial"):
+    if ("upload" not in _user_perms or not is_installed("ftp_import")
+            or st.session_state["ftp_trial"].profile.owner != (auth_db.get_user(_session_username()) or {}).get("id")):
+        st.session_state.pop("ftp_trial", None)
+if st.session_state.get("ftp_admin_owner") and (
+        pg.url_path != plugins_page.url_path or "upload" not in _user_perms
+        or not is_installed("ftp_import") or st.session_state["ftp_admin_owner"] != _session_username()):
+    from src import ftp_site_admin
+    ftp_site_admin.clear(st)
+
+if st.session_state.get("ftp_pick_owner") and (
+        pg.url_path != upload_page.url_path or "upload" not in _user_perms or not is_installed("ftp_import")
+        or st.session_state.get("ftp_pick_owner") != _session_username()):
+    for key in list(st.session_state):
+        if key.startswith("ftp_") and key != "ftp_trial":
+            st.session_state.pop(key, None)
 pg.run()
 
 with st.sidebar:

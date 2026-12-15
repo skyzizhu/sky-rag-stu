@@ -40,13 +40,18 @@ class VersionUiStructureTests(TestCase):
         row = next(n for n in ast.walk(manage) if isinstance(n, ast.FunctionDef) and n.name == "_row")
         module = ast.Module(body=[row], type_ignores=[])
         ast.fix_missing_locations(module)
-        values = {"origins": {}, "selected_ids": set(), "t": lambda x: x, "domain_label": lambda x: x}
+        values = {"origins": {}, "selected": set(), "t": lambda x: x, "domain_label": lambda x: x,
+                  "project_catalog": {}, "project_label": lambda pid, catalog: "—",
+                  "_visibility_label": lambda classification: "—"}
         exec(compile(module, APP, "exec"), values)
         doc = dict(document_id="d", source="plan.md", path="plan.md", domain="projects", category="test",
                    topic=[], version="1.0", status="active", chunks=1, document_version="1.3", document_version_status="declared")
         result = values["_row"](doc)
         self.assertEqual(result["version.col.declared"], "1.3")
-        self.assertEqual(result["version.col.status"], "version.state.declared")
+        # 2026-12-15：核对列有真实版本号时随状态一起展示
+        self.assertEqual(result["version.col.status"], "V1.3 · version.state.declared")
+        no_version = dict(doc, document_version="")
+        self.assertEqual(values["_row"](no_version)["version.col.status"], "version.state.declared")
         disabled = [kw.value for n in ast.walk(manage) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                     and n.func.attr == "data_editor" for kw in n.keywords if kw.arg == "disabled"]
         self.assertTrue(disabled)
