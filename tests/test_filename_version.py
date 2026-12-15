@@ -23,6 +23,22 @@ class FilenameVersionTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(version_from_filename(name), expected)
 
+    def test_year_concatenated_version_marker(self):
+        """2026-12-15：「年份+版本连写」（长城网介绍2025v3）是常见命名——标记紧邻
+        4 位年份时放行；非年份数字串（型号 rev3/h265v2/x100v2）仍然拒绝；
+        括号内的日期（8.1号更新）不产生干扰候选。"""
+        for name, expected in {
+            '长城网介绍2025v3(8.1号更新）.pptx': '3.0',
+            'XX方案2025V2(7.1更新).docx': '2.0',
+            '发布会材料2026version1.pptx': '1.0',
+            '介绍1999v10.md': '10.0',
+        }.items():
+            with self.subTest(name=name):
+                self.assertEqual(version_from_filename(name), expected)
+        for name in ['项目rev3.md', '参数h265v2.docx', '型号x100v2.pdf', '介绍2025版.pptx']:
+            with self.subTest(name=name):
+                self.assertIsNone(version_from_filename(name))
+
     def test_numbers_dates_and_ambiguous_versions_are_not_guessed(self):
         for name in ['说明_20261118.pdf', '说明_2026.11.18.pdf',
                      '说明_第2章.docx', 'rev1.2.md', '说明_v1.2beta.md',

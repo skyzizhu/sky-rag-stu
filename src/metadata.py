@@ -68,7 +68,10 @@ _VERSION_NUMBER = (
     r"(?:[0-9]+(?:\.[0-9]+)+|[0-9]+(?:_[0-9]+)+|[0-9]+(?:-[0-9]+)+|[0-9]+)"
 )
 _EXPLICIT_FILENAME_VERSION_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:version|ver|v|版本号?|版次)\s*[:=_-]?\s*"
+    # 标记（v/版本…）默认不得紧跟字母数字（防型号误判，如 rev3/h265v2）；
+    # 例外：紧邻 4 位年份的「年份+vN」是常见的年份+版本连写命名（2025v3），放行。
+    r"(?:(?<![A-Za-z0-9])|(?<=19\d\d)|(?<=20\d\d))"
+    r"(?:version|ver|v|版本号?|版次)\s*[:=_-]?\s*"
     r"(?P<number>" + _VERSION_NUMBER + r")(?![A-Za-z0-9.]|-(?:alpha|beta|rc|dev))",
     re.IGNORECASE,
 )
