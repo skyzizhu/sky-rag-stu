@@ -4,6 +4,7 @@
 核心 RAG 流程只处理文本，插件负责把不同来源的内容变成文本。
 目前已有的插件：
     web_fetcher：抓取 URL 网页正文，转为知识卡片
+    ftp_import：从指定的 FTP / FTPS 站点读取文件，沿用文件上传入库流程
 未来可以添加：
     Notion 导出、飞书文档、数据库连接、RSS 订阅……
 
@@ -27,6 +28,12 @@ PLUGIN_REGISTRY = {
         "description": "输入 URL，抓取网页正文，自动切片入库为知识卡片。适合收藏技术文档、产品说明、教程等。",
         "module": "src.web_fetcher",
         "version": "1.0",
+    },
+    "ftp_import": {
+        "name": "📂 FTP 文件导入",
+        "description": "具有上传权限的用户可配置自己的 FTP / FTPS 站点。保存时验证连接，导入时自动登录，支持批量查重和保留原始路径。",
+        "module": "src.ftp_import",
+        "version": "1.1",
     },
     # 未来插件在这里注册：
     # "notion_import": {

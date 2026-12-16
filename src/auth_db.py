@@ -293,6 +293,25 @@ CREATE INDEX IF NOT EXISTS idx_ingest_logs_time ON ingest_logs(started_at);
 """
 
 
+def ensure_mcp_schema(conn: sqlite3.Connection) -> None:
+    """The frontend can load new code before the admin or MCP process restarts."""
+    if conn.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
+                       AND name IN ('mcp_policy', 'mcp_preferences')""").fetchone()[0] == 2:
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS mcp_policy (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    allowed TEXT NOT NULL,
+    default_preset TEXT NOT NULL
+)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS mcp_preferences (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    preset TEXT NOT NULL,
+    enabled TEXT NOT NULL
+)""")
+
+
 def ensure_ingest_log_schema(conn: sqlite3.Connection) -> None:
     """Create the audit table or add browser fields without rewriting existing rows."""
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(ingest_logs)")}
@@ -325,6 +344,7 @@ def init_db() -> None:
     """
     with _write_lock, _connect() as conn:
         conn.executescript(_SCHEMA)
+        ensure_mcp_schema(conn)
         conn.execute(PROJECT_DIRECTORIES_SCHEMA)
         conn.execute(_RETRIEVAL_ACL_SCHEMA)
         conn.executescript(TERM_MAP_SCHEMA)
@@ -947,25 +967,28 @@ def create_token(user_id: int, name: str = "") -> str:
 
 
 def verify_token(plaintext: str) -> dict | None:
-    """验证 PAT：返回 {username, department, token_name}；无效/吊销/停用返回 None。
+    """验证 PAT：返回员工 ID、用户名、部门及令牌名称等信息；无效/吊销/停用返回 None。
 
     令牌只发给员工（admins 表没有令牌）——MCP 身份永远按部门过滤。
     """
-    row = None
+    # Verify ownership, revocation and account state in one snapshot. Never
+    # mark a token as used if it was revoked between the read and the update.
+    digest = _token_hash(plaintext or "")
     with _connect() as conn:
-        row = conn.execute("SELECT * FROM tokens WHERE token_hash=?",
-                           (_token_hash(plaintext or ""),)).fetchone()
-    if row is None or row["revoked"]:
-        return None
-    user = get_user_by_id(row["user_id"])
-    if user is None or user["status"] != "active":
-        return None
-    with _connect() as conn:
-        conn.execute("UPDATE tokens SET last_used=? WHERE token_hash=?",
-                     (_now(), row["token_hash"]))
-    return {"username": user["username"], "department": user["department"],
-            "token_name": row["name"], "department_group": user.get("department_group"),
-            "department_id": user["department_id"]}
+        user = conn.execute("""
+            SELECT u.id AS user_id, u.username, d.name AS department, t.name AS token_name,
+                   d.permission_key AS department_group, u.department_id
+              FROM tokens t JOIN users u ON u.id=t.user_id
+              LEFT JOIN departments d ON d.id=u.department_id
+             WHERE t.token_hash=? AND t.revoked=0 AND u.status='active'
+        """, (digest,)).fetchone()
+        if user is None:
+            return None
+        updated = conn.execute("""
+            UPDATE tokens SET last_used=? WHERE token_hash=? AND revoked=0 AND user_id=?
+            AND EXISTS (SELECT 1 FROM users WHERE id=tokens.user_id AND status='active')
+        """, (_now(), digest, user["user_id"]))
+        return dict(user) if updated.rowcount == 1 else None
 
 
 def list_tokens() -> list[dict]:

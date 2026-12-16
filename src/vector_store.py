@@ -394,7 +394,7 @@ class VectorStore:
                     "document_version_source": "",
                     "version_content_hash": ""}
         array_fields = ("topic", "allowed_users", "document_version_evidence")
-        fields = ["document_id", "version", "status", "project_id", "allowed_groups",
+        fields = ["document_id", "version", "status", "project_id", "allowed_groups", "ftp_origin",
                   *defaults, *array_fields]
         for payload in self.iter_payloads(filters, fields):
             key = (payload.get("document_id") or "(未知)",
@@ -405,6 +405,7 @@ class VectorStore:
                     **{field: payload.get(field) or [] for field in array_fields},
                     "document_id": key[0], "version": key[1], "status": key[2], "chunks": 0,
                     "project_id": payload.get("project_id"),
+                    **({"ftp_origin": payload["ftp_origin"]} if payload.get("ftp_origin") else {}),
                     "allowed_groups": payload.get("allowed_groups", []),
                     "classification": classify_visibility(payload.get("allowed_groups"), payload.get("allowed_users")),
                 }
@@ -424,7 +425,7 @@ class VectorStore:
         if self.collection_exists():
             for points, offset in self._point_pages(
                 self.published_filter(filters), limit=max_points,
-                fields=["document_id", "source", "path", "title", "domain", "doc_type",
+                fields=["document_id", "source", "path", "title", "domain", "doc_type", "ftp_origin",
                         "department", "project_id", "version", "status", "indexed_at", "updated_at",
                         "allowed_groups", "allowed_users"],
             ):

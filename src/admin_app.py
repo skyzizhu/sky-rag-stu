@@ -497,6 +497,8 @@ _DATA_TABLE_REMARKS = {
     'users': '员工账户、所属部门、认证信息及权限配置',
     'document_user_revocations': '员工停用时记录的文档访问撤销标记',
     'tokens': '员工 MCP 令牌哈希、使用时间及吊销状态',
+    'mcp_policy': 'MCP 工具上限和默认预设',
+    'mcp_preferences': '员工个人 MCP 能力选择',
     'user_prefs': '按账户保存的用户偏好设置',
     'user_login_logs': '员工侧登录、登出等认证事件日志',
     'admin_login_logs': '管理后台登录、登出等认证事件日志',
@@ -1099,6 +1101,30 @@ def api_user_transfer(user_id: int, body: TransferBody, request: Request,
 
 
 # ---------------------------------------------------------------- JSON API：访问令牌
+class MCPPolicyBody(BaseModel):
+    allowed: list[str]
+    default: Literal["knowledge", "full"]
+
+
+@app.get("/api/mcp-policy")
+def api_mcp_policy(_: dict = Depends(require_admin_api)):
+    from src import mcp_capabilities as caps
+    policy = caps.read()
+    return {"ok": True, "tools": caps.TOOLS, "allowed": sorted(policy.allowed), "default": policy.default}
+
+
+@app.post("/api/mcp-policy")
+def api_set_mcp_policy(body: MCPPolicyBody, request: Request, admin: dict = Depends(require_admin_api)):
+    from src import mcp_capabilities as caps
+    try:
+        caps.set_limits(body.allowed, body.default)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="无效的 MCP 工具") from None
+    _log_from_admin(request, "mcp_policy", admin["username"],
+                    detail=f"更新 MCP 上限 {sorted(set(body.allowed))}，默认预设 {body.default}")
+    return {"ok": True}
+
+
 @app.get("/api/tokens")
 def api_tokens(status: Literal["", "active", "revoked"] = Query(""),
                _: dict = Depends(require_admin_api)):

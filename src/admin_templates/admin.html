@@ -2112,7 +2112,19 @@ async function admDelete(id, username) {
 }
 
 /* ---------- 访问令牌 ---------- */
+async function saveMcpPolicy(ev) {
+  ev.preventDefault();
+  const data = new FormData(ev.target);
+  try {
+    await api('POST', '/api/mcp-policy', {allowed:data.getAll('allowed'), default:data.get('preset')});
+    toast('已保存。下次 MCP 请求将按新策略执行。');
+  } catch (e) { toast(e.message, false); }
+}
+
 async function renderTokens() {
+  const policy = await api('GET', '/api/mcp-policy');
+  const names = {knowledge_search:'原文检索', knowledge_status:'服务状态', knowledge_qa:'知识问答',
+                 knowledge_digest:'跨文档总结', list_documents:'文档清单', get_document:'按编号读文档'};
   const d = await api('GET', '/api/tokens' + (tokenStatus ? `?status=${encodeURIComponent(tokenStatus)}` : ''));
   const users = (await api('GET', '/api/users')).users;
   const ownerDepartments = new Map(users.map(u => [u.username, u.department]));
@@ -2130,6 +2142,23 @@ async function renderTokens() {
         `<button class="mini danger" onclick="tokenRevoke('${esc(t.token_prefix)}')">吊销</button>`}</td>
     </tr>`).join('');
   $('#view').innerHTML = `
+    <div class="card">
+      <h3>MCP 能力管理</h3>
+      <div class="muted">勾选员工可开启的工具。取消勾选将对所有员工生效，服务模式与文档访问权限仍然有效。默认预设适用于跟随管理员的员工及本机 stdio 服务。</div>
+      <form onsubmit="return saveMcpPolicy(event)">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:12px;margin:16px 0">
+          ${policy.tools.map(k => `<label><input type="checkbox" style="width:auto" name="allowed" value="${esc(k)}"
+            ${policy.allowed.includes(k) ? 'checked' : ''}> ${esc(names[k])} <span class="muted">${esc(k)}</span></label>`).join('')}
+        </div>
+        <div class="row">
+          <label>默认预设 <select name="preset">
+            <option value="knowledge" ${policy.default === 'knowledge' ? 'selected' : ''}>仅知识检索</option>
+            <option value="full" ${policy.default === 'full' ? 'selected' : ''}>完整检索</option>
+          </select></label>
+          <button type="submit">保存策略</button>
+        </div>
+      </form>
+    </div>
     <div class="card">
       <h3>签发新令牌</h3>
       <form class="row" onsubmit="return tokenCreate(event)">

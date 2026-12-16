@@ -39,7 +39,7 @@ from src.app_settings import (
     save_app_settings,
 )  # noqa: E402
 from src import auth_client  # noqa: E402  # V3.7 登录/注册/偏好（FastAPI 认证服务 8700）
-from src import auth_db, projects  # noqa: E402
+from src import auth_db, projects, mcp_settings  # noqa: E402
 from src import ingest_jobs  # noqa: E402  # V3.9.2 前台入库后台任务登记
 from src import term_map  # noqa: E402  # V3.9.2 术语映射：Web 边界显示还原（逐条目跟随用户用词）
 from src.permissions import scope_filters, visible_groups, write_group_options  # noqa: E402
@@ -237,7 +237,7 @@ def confirm_logout() -> None:
             '}catch(e){parent.location.reload();}</script>', height=0)
         st.session_state["auth_user"] = None
         for key in list(st.session_state):
-            if key.startswith("ftp_"):
+            if key.startswith(("ftp_", "mcp_pref:")):
                 st.session_state.pop(key, None)
         st.session_state.pop("my_ingest_job_id", None)
         st.session_state["messages"] = []
@@ -1820,7 +1820,7 @@ def auth_gate() -> bool:
             return True
         st.session_state.pop("auth_user", None)
         for key in list(st.session_state):
-            if key.startswith("ftp_"):
+            if key.startswith(("ftp_", "mcp_pref:")):
                 st.session_state.pop(key, None)
 
     # 浏览器访问前台的 host（含端口）——供持久化 iframe 拼认证服务地址
@@ -2871,7 +2871,7 @@ def page_upload():
 def _ftp_import_tab(project_catalog):
     from src import ftp_picker
 
-    batch = ftp_picker.pick(st, _session_username())
+    batch = ftp_picker.pick(st, _session_username(), store, _viewer_filters)
     if not batch:
         return
     files, origins = batch
@@ -2929,7 +2929,9 @@ def _ftp_import_tab(project_catalog):
         if _launch_upload_job(files, plan, choices, groups, default_doc_type=doc_type,
                               default_department=department, default_project_id=project,
                               default_allowed_users=users, ftp_origins=origins):
-            ftp_picker.discard_batch(st, submitted=True)
+            paths = [origin["path"] for i, origin in enumerate(origins)
+                     if choices.get(i, plan[i].action) != SKIP]
+            ftp_picker.discard_batch(st, submitted=True, paths=paths)
             st.rerun()
 
 
@@ -3109,6 +3111,13 @@ def _session_username() -> str:
 def _ingest_live_panel():
     """入库任务实时状态（每 2 秒自刷新）：文字节点 + 百分比 + 当前文件；
     入库跑在后台线程，这里怎么重绘都影响不到它。"""
+    if pending := st.session_state.get("ftp_pick_job"):
+        tracked = ingest_jobs.get(pending[0])
+        if not tracked or tracked.status != "running":
+            st.session_state.pop("ftp_pick_job", None)
+            if browser := st.session_state.get("ftp_pick_browser"):
+                browser.lookup_key = None
+                st.rerun()
     job = ingest_jobs.current() or ingest_jobs.get(st.session_state.get("my_ingest_job_id"))
     if job is None:
         return
@@ -3520,9 +3529,10 @@ def _show_ingest_result(summary, include_dir_status: bool = True):
               t("ingest.col.status"): r["status"], t("ingest.col.chunks"): r["chunks"],
               # 文档声明版本并入「版本核对」列（V号 · 状态），无号只剩状态词
               t("version.col.status"):
-                  (f"V{(v := (r.get('document_version') or '').strip())} · "
+                  (f"V{v} · "
                    f"{t('version.state.' + r.get('document_version_status', 'unavailable'))}"
-                   if v else t("version.state." + r.get("document_version_status", "unavailable"))),
+                   if (v := (r.get("document_version") or "").strip())
+                   else t("version.state." + r.get("document_version_status", "unavailable"))),
               t("version.source"): r.get("document_version_source") or "—"}
              for r in summary.file_rows],
             width="stretch", hide_index=True)
@@ -3877,6 +3887,10 @@ def page_manage():
 
 
 # ---------------------------------------------------------------- 页面 4：通用设置
+def page_mcp_settings():
+    mcp_settings.render(st, _session_username())
+
+
 def page_general_settings():
     st.markdown(f'<div class="section-title">{t("set.general.title")}</div>', unsafe_allow_html=True)
     st.caption(t("set.general.caption"))
@@ -5223,7 +5237,8 @@ if "domains" in _user_perms:  # V3.8 知识板块管理：独立权限（管理�
     employee_nav[t("nav.group.knowledge")].append(domains_page)
 # V3.9.2 术语映射表：全员可查（编辑按钮页内按权限显隐）；改动记录是页内视图不占导航
 employee_nav[t("nav.group.knowledge")].append(term_map_page)
-settings_pages = [general_page]
+mcp_page = st.Page(page_mcp_settings, title=mcp_settings.label("title"), icon="🔧", url_path="settings-mcp")
+settings_pages = [general_page, mcp_page]
 if "retrieval_settings" in _user_perms:
     settings_pages.append(retrieval_page)
     settings_pages.append(model_page)

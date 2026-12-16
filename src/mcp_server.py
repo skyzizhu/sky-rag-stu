@@ -33,6 +33,7 @@ import re
 import sys
 import time
 from contextvars import ContextVar
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -47,7 +48,15 @@ for _proxy_key in ("http_proxy", "https_proxy", "all_proxy",
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import anyio
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from mcp.server.auth.provider import AccessToken
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.lowlevel.server import NotificationOptions
+from dotenv import load_dotenv
+
+from src import mcp_capabilities as caps
+
+load_dotenv()
 from mcp.server.transport_security import TransportSecuritySettings
 
 from src.mcp_search_limits import (  # noqa: E402
@@ -88,12 +97,98 @@ def _multipoint_preexpansion(question: str, top_k: int,
         return MCP_SEARCH_MAX_TOP_K, MCP_SEARCH_MAX_TOKENS
     return top_k, max_evidence_tokens
 
-# 关闭 SDK 默认的 DNS 重绑定防护（它只放行 localhost/127.0.0.1 的 Host 头，
-# 局域网 IP 访问会 421 Misdirected Request）。真实鉴权由 _TokenAuthMiddleware
-# 对每个请求强制校验 PAT——重绑定防护针对的是"无鉴权本机服务"，此处多余。
-mcp = FastMCP("sky-personal-rag", transport_security=TransportSecuritySettings(
+
+class _Subscription:
+    """Per SDK session. Polling only delivers hints, never authorizes a request."""
+    snapshot = None
+
+    async def check(self):
+        snapshot = self.snapshot
+        if not snapshot:
+            return
+        session, username, previous = snapshot
+        current = (await anyio.to_thread.run_sync(caps.read, username)).effective(MCP_MODE)
+        if previous != current and self.snapshot is snapshot:
+            await session.send_tool_list_changed()
+            if self.snapshot is snapshot:
+                self.snapshot = (session, username, current)
+
+    async def watch(self):
+        while True:
+            await anyio.sleep(5)
+            try:
+                with anyio.fail_after(3):
+                    await self.check()
+            except PermissionError:
+                self.snapshot = None
+            except Exception:
+                logging.getLogger(__name__).debug("Cannot refresh MCP tool list", exc_info=True)
+
+
+@asynccontextmanager
+async def _policy_lifespan(server):
+    subscription = _Subscription()
+    async with anyio.create_task_group() as group:
+        group.start_soon(subscription.watch)
+        try:
+            yield subscription
+        finally:
+            group.cancel_scope.cancel()
+
+
+class _ScopedMCP(FastMCP):
+    async def _allowed(self, *, subscribe=False):
+        ctx = self.get_context()
+        try:
+            rc = ctx.request_context
+        except (LookupError, ValueError):
+            rc = None
+        if getattr(rc, "request", None) is not None:
+            _, username, _ = await anyio.to_thread.run_sync(_identity_from_ctx, ctx)
+        elif _ENTRY == "mcp_http" or _request_user.get() is not None:
+            raise PermissionError("MCP 请求缺少身份信息")
+        else:
+            username = None
+        try:
+            allowed = (await anyio.to_thread.run_sync(caps.read, username)).effective(MCP_MODE)
+        except Exception as exc:
+            raise PermissionError("无法确认 MCP 工具权限，请检查账户或联系管理员") from exc
+        watcher = getattr(rc, "lifespan_context", None)
+        if subscribe and isinstance(watcher, _Subscription):
+            watcher.snapshot = (rc.session, username, allowed)
+        return allowed
+
+    async def list_tools(self):
+        allowed = await self._allowed(subscribe=True)
+        result = [tool for tool in await super().list_tools() if tool.name in allowed]
+        for tool in result:
+            if tool.name == "knowledge_search":
+                if "get_document" not in allowed:
+                    tool.description = tool.description.replace("连续阅读长文档时，用文档 ID、版本和章节调用 get_document。", "")
+                if "list_documents" not in allowed:
+                    tool.description = tool.description.replace("只查文件清单时可返回目录元数据。", "文件清单请使用 FTP。")
+        return result
+
+    async def call_tool(self, name, arguments):
+        # Never authorize from the SDK tool cache or the initialize request.
+        allowed = await self._allowed()
+        if name not in allowed:
+            raise PermissionError("当前账户或服务模式未开放此 MCP 工具，请刷新工具列表")
+        token = caps.active_tools.set(allowed)
+        try:
+            return await super().call_tool(name, arguments)
+        finally:
+            caps.active_tools.reset(token)
+
+
+# 局域网部署使用令牌中间件验证每个请求。
+mcp = _ScopedMCP("sky-personal-rag", lifespan=_policy_lifespan, transport_security=TransportSecuritySettings(
     enable_dns_rebinding_protection=False,
 ))
+
+# FastMCP 1.x constructs initialization options internally for both transports.
+mcp._mcp_server.create_initialization_options = functools.partial(
+    mcp._mcp_server.create_initialization_options, notification_options=NotificationOptions(tools_changed=True))
 
 # V3.7 身份透传：HTTP 模式下中间件验 PAT 后把调用者信息写入 contextvar；
 # stdio 个人模式从不写入 → None = 不限制（行为与 V3.6 完全一致）
@@ -134,7 +229,7 @@ def _identity_from_ctx(ctx) -> tuple[list[str] | None, str, dict]:
                 user = {"username": ident["username"], "department": ident["department"]}
                 return groups, str(ident["username"]), user
         raise PermissionError('MCP 令牌无效或已停用')
-    # 兜底：中间件写入的 contextvar（stdio 个人模式 = None/空）
+    # 内部调用的身份兜底。HTTP 请求缺少身份时由 _ScopedMCP 拒绝。
     groups = _request_groups.get()
     user = _request_user.get() or {}
     return groups, str(user.get("username") or "local"), user
@@ -379,6 +474,7 @@ def _sources_payload(sources: list[dict]) -> list[dict]:
         payload.append({
             "rank": s.get("rank"),
             "source": s.get("source"),
+            **({"ftp_origin": s["ftp_origin"]} if s.get("ftp_origin") else {}),
             "document_id": s.get("document_id"),
             "chunk_ids": s.get("chunk_ids") or ([s["chunk_id"]] if s.get("chunk_id") else []),
             "score": round(float(s.get("score", 0)), 4),
@@ -412,7 +508,7 @@ def _items_payload(items: list[dict]) -> list[dict]:
              "content_flags": flag_instruction_like(evidence.get("quote") or ""),
              "metadata": {key: evidence["metadata"][key] for key in (
                  "document_id", "chunk_id", "source", "path", "section", "section_path", "page", "page_kind",
-                 "project_id", "doc_type", "version", "status", "classification",
+                 "project_id", "doc_type", "version", "status", "classification", "ftp_origin",
              ) if key in evidence["metadata"]}}
             for evidence in item["evidence"]
         ]}
@@ -453,25 +549,20 @@ def _with_domain_codes(fn):
 
 # ---------------------------------------------------------------- V3.9 MCP 双模配置
 # MCP_MODE 决定本服务对外暴露哪些工具（读取 .env / 启动环境，修改需重启 MCP）：
-#   query（默认）= 仅查询模式：只暴露 knowledge_search / knowledge_status。
+#   query（默认）= 仅查询模式：知识工具为 knowledge_search / knowledge_status。
 #                  检索+筛选（四道检查）由 RAG 完成，拼装回答归调用方 Agent——
 #                  零生成成本，适合「Agent 自己的 LLM 负责回答」的架构。
 #   answer       = 独立回答模式：暴露 knowledge_qa / knowledge_digest / knowledge_status。
 #                  RAG 全管线（含生成带引用回答），适合「直接要成品答案」的场景。
 # 非法值一律回退 query（启动日志打印警告）。
-from dotenv import load_dotenv
-load_dotenv()  # 显式加载 .env——MCP_MODE/_ENTRY 必须在读取环境变量之前生效
+# 两种模式的文档工具均受员工偏好与管理员上限约束。
 _raw_mode = os.environ.get("MCP_MODE", "query").strip().lower()
 if _raw_mode in ("query", "answer"):
     MCP_MODE = _raw_mode
 else:
     MCP_MODE = "query"
     logging.getLogger(__name__).warning("Invalid MCP_MODE=%r. Falling back to query.", _raw_mode)
-_MODE_TOOLS: dict[str, tuple[str, ...]] = {
-    "query": ("knowledge_search", "knowledge_status", "get_document", "list_documents"),
-    "answer": ("knowledge_qa", "knowledge_digest", "knowledge_status",
-               "get_document", "list_documents"),
-}
+_MODE_TOOLS = caps.MODE_TOOLS
 REGISTERED_TOOLS: list[str] = []
 
 
@@ -647,6 +738,7 @@ def _tool_knowledge_search_impl(
                     "chunk_ids": item.metadata.get("chunk_ids") or (
                         [item.metadata["chunk_id"]] if item.metadata.get("chunk_id") else []),
                     "source": item.metadata.get("source"),
+                    **({"ftp_origin": item.metadata["ftp_origin"]} if item.metadata.get("ftp_origin") else {}),
                     "path": item.metadata.get("path"),
                     "doc_type": item.metadata.get("doc_type") or "",
                     "department": item.metadata.get("department") or "",
@@ -876,6 +968,7 @@ def _tool_get_document_impl(document_ids: list[str], page: int = 1, page_size: i
             cards = matched
         meta = cards[0]["payload"]
         base = {"document_id": d, "source": meta.get("source"),
+                **({"ftp_origin": meta["ftp_origin"]} if meta.get("ftp_origin") else {}),
                 "path": meta.get("path"),
                 "title": meta.get("title"), "owner": meta.get("owner"),
                 "effective_date": meta.get("effective_date"),
@@ -1001,6 +1094,7 @@ def _tool_list_documents_impl(domain: str | None = None, status: str = "active",
         elif want_department is not None and stored_department != want_department:
             continue
         docs.append({"document_id": d.get("document_id"), "source": d.get("source"),
+                     **({"ftp_origin": d["ftp_origin"]} if d.get("ftp_origin") else {}),
                      "path": d.get("path"),
                      "title": d.get("title"), "owner": d.get("owner"),
                      "effective_date": d.get("effective_date"),
@@ -1074,7 +1168,8 @@ def _tool_knowledge_status_impl() -> str:
                              "model": cfg.llm_model}
     # MCP 自身信息：模式与本次暴露的工具集（Agent 据此决定调用策略）
     payload["mcp_mode"] = MCP_MODE
-    payload["tools"] = list(REGISTERED_TOOLS)
+    allowed = caps.active_tools.get()
+    payload["tools"] = [name for name in REGISTERED_TOOLS if allowed is None or name in allowed]
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
@@ -1193,13 +1288,13 @@ class _TokenAuthMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
-                   for k, v in scope.get("headers", [])}
-        auth_header = headers.get("authorization", "")
+        # Do not let different HTTP layers select different credentials.
+        headers = [v for k, v in scope.get("headers", []) if k.lower() == b"authorization"]
+        auth_header = headers[0].decode("latin-1") if len(headers) == 1 else ""
         token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
         from src import auth_db
 
-        ident = auth_db.verify_token(token) if token else None
+        ident = await anyio.to_thread.run_sync(auth_db.verify_token, token) if token else None
         if ident is None:
             payload = json.dumps(
                 {"error": "invalid or missing MCP token",
@@ -1216,10 +1311,19 @@ class _TokenAuthMiddleware:
             return
         from src.permissions import visible_groups
         groups = visible_groups(ident.get("department_group", ident["department"]))
-        _request_groups.set(groups)
-        _request_user.set({"username": ident["username"],
-                           "department": ident["department"]})
-        await self.app(scope, receive, send)
+        # The SDK binds streams, notifications and session teardown to this
+        # principal. Provide no PAT in the SDK identity. Each request is still
+        # authenticated independently, even when the SDK has cached a tool.
+        owner = str(ident["user_id"])
+        principal = AuthenticatedUser(AccessToken(
+            token="", client_id="rag-employee-" + owner, subject=owner, scopes=[]))
+        groups_token = _request_groups.set(groups)
+        user_token = _request_user.set({"username": ident["username"], "department": ident["department"]})
+        try:
+            await self.app({**scope, "user": principal}, receive, send)
+        finally:
+            _request_user.reset(user_token)
+            _request_groups.reset(groups_token)
 
     def __init__(self, app):
         self.app = app

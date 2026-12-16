@@ -1,0 +1,118 @@
+"""Shared policy for the employee UI, admin API and MCP request boundary."""
+from __future__ import annotations
+
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import json
+
+from src import auth_db
+
+MODE_TOOLS = {
+    "query": ("knowledge_search", "knowledge_status", "get_document", "list_documents"),
+    "answer": ("knowledge_qa", "knowledge_digest", "knowledge_status", "get_document", "list_documents"),
+}
+DOCUMENTS = frozenset({"list_documents", "get_document"})
+TOOLS = tuple(dict.fromkeys(name for tools in MODE_TOOLS.values() for name in tools))
+ALL = frozenset(TOOLS)
+PRESETS = ("knowledge", "full")
+# None is reserved for non-MCP paths such as Streamlit web QA.
+active_tools: ContextVar[frozenset[str] | None] = ContextVar("active_mcp_tools", default=None)
+
+
+def catalog_allowed():
+    tools = active_tools.get()
+    return tools is None or "list_documents" in tools
+
+
+def checked(names):
+    if not isinstance(names, (list, tuple)) or not all(isinstance(n, str) and n in ALL for n in names):
+        raise ValueError("Invalid MCP tool selection")
+    return frozenset(names)
+
+
+@dataclass(frozen=True)
+class Policy:
+    allowed: frozenset[str] = ALL
+    default: str = "knowledge"
+    preset: str = "inherit"
+    custom: frozenset[str] = frozenset()
+    owner_id: int | None = None
+
+    def selection(self, preset=None):
+        preset = preset or self.preset
+        if preset == "inherit":
+            preset = self.default
+        if preset == "knowledge":
+            return self.allowed - DOCUMENTS
+        if preset == "full":
+            return self.allowed
+        if preset == "custom":
+            return self.allowed & self.custom
+        raise ValueError("Invalid MCP preset")
+
+    def effective(self, mode):
+        return self.selection().intersection(MODE_TOOLS[mode])
+
+
+def _policy(conn, username):
+    # Read both layers in a single SQLite snapshot. An anonymous stdio session
+    # inherits the site default, never a user selected from client arguments.
+    row = conn.execute("""
+        SELECT p.allowed,p.default_preset,u.id,f.preset,f.enabled
+        FROM (SELECT 1) AS seed LEFT JOIN mcp_policy p ON p.id=1
+        LEFT JOIN users u ON u.username=? AND u.status='active'
+        LEFT JOIN mcp_preferences f ON f.user_id=u.id
+    """, (username,)).fetchone()
+    if username is not None and row["id"] is None:
+        raise PermissionError("Invalid MCP account")
+    return Policy(checked(json.loads(row["allowed"])) if row["allowed"] is not None else ALL,
+                  row["default_preset"] or "knowledge", row["preset"] or "inherit",
+                  checked(json.loads(row["enabled"])) if row["enabled"] is not None else frozenset(),
+                  owner_id=row["id"])
+
+
+@contextmanager
+def _connection():
+    with closing(auth_db._connect()) as conn:
+        auth_db.ensure_mcp_schema(conn)
+        with conn:
+            yield conn
+
+
+def read(username=None):
+    with _connection() as conn:
+        return _policy(conn, username)
+
+
+def set_limits(allowed, default):
+    allowed = checked(allowed)
+    if default not in PRESETS:
+        raise ValueError("Invalid default preset")
+    with _connection() as conn:
+        conn.execute("""INSERT INTO mcp_policy VALUES(1,?,?)
+            ON CONFLICT(id) DO UPDATE SET allowed=excluded.allowed, default_preset=excluded.default_preset""",
+            (json.dumps(sorted(allowed)), default))
+
+
+class StaleSettings(ValueError):
+    """The page no longer corresponds to the active account or saved settings."""
+
+
+def save(username, preset, names=(), *, expected: Policy | None = None):
+    if not isinstance(username, str) or not username or preset not in (*PRESETS, "inherit", "custom"):
+        raise ValueError("Invalid preference")
+    names = checked(names)
+    with _connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        policy = _policy(conn, username)
+        if expected is not None and expected != policy:
+            raise StaleSettings("Reload MCP preferences")
+        if not names <= policy.allowed or (names and preset != "custom"):
+            raise ValueError("MCP capabilities changed")
+        if preset == "inherit":
+            conn.execute("DELETE FROM mcp_preferences WHERE user_id=?", (policy.owner_id,))
+        else:
+            conn.execute("""INSERT INTO mcp_preferences(user_id, preset, enabled) VALUES(?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET preset=excluded.preset, enabled=excluded.enabled""",
+                (policy.owner_id, preset, json.dumps(sorted(names))))

@@ -29,6 +29,7 @@ from pathlib import Path
 from src import index_epoch
 from src.answer_evaluator import merge_usage
 from src.answer_format import answer_citations, remove_invalid_citations, split_answer_status
+from src.mcp_capabilities import catalog_allowed
 from src.enumeration_processing import process_enumeration, render_records
 from src.conversation_context import prepare_context
 from src.console import console_print
@@ -175,6 +176,7 @@ def ingest_files(
     default_project_id: int | None = None,
     default_allowed_users: list[str] | None = None,
     doc_type_paths: dict[str, str] | None = None,
+    ftp_origins: dict[str, dict] | None = None,
     progress: Callable[[str, int, int, str], None] | None = None,
 ) -> IngestSummary:
     """把文件送进知识库。paths 为空时扫描整个知识目录。
@@ -187,6 +189,7 @@ def ingest_files(
     owner（V3.9）：本批文件的入库人（登录用户名），写入每张卡片的元数据。
     default_doc_type：非空上传默认类型；人工档案 > 文件声明 > 默认 > 保守推断。
     doc_type_paths：实际输出文件的绝对 str 路径 → 含选定根目录的原始上传相对路径。
+    ftp_origins：实际输出文件的绝对 str 路径 → FTP 下载快照信息。只由导入流程传入。
     未提供原始路径只检查非网页文件名，不从入库目标 domain 推断类型。
     default_department：非空上传默认归属部门（档案字段，与权限无关）；
     人工档案 > 文件声明 > 默认，无任何推断。
@@ -206,6 +209,7 @@ def ingest_files(
                                   default_project_id=default_project_id,
                                   default_allowed_users=default_allowed_users,
                                   doc_type_paths=doc_type_paths,
+                                  ftp_origins=ftp_origins,
                                   progress=progress)
 
 
@@ -224,6 +228,7 @@ def _ingest_files_impl(
     default_project_id: int | None = None,
     default_allowed_users: list[str] | None = None,
     doc_type_paths: dict[str, str] | None = None,
+    ftp_origins: dict[str, dict] | None = None,
     progress: Callable[[str, int, int, str], None] | None = None,
 ) -> IngestSummary:
     """把文件送进知识库。paths 为空时扫描整个知识目录。
@@ -324,7 +329,8 @@ def _ingest_files_impl(
             continue
         candidates.append((path, rel, current_hash))
 
-    skip_candidates = {rel for _, rel, digest in candidates
+    skip_candidates = {rel for path, rel, digest in candidates
+                       if not ftp_origins or str(path.resolve()) not in ftp_origins
                        if (not explicit or skip_unchanged) and state.get(rel, {}).get("hash") == digest}
     observed: Counter[str] = Counter()
     mismatched: set[str] = set()
@@ -432,6 +438,27 @@ def _ingest_files_impl(
             front_matter=parsed.front_matter,
             inference_path=without_storage_directory(rel, registered_directories),
         )
+        # 只有来源与落盘内容匹配时才发布。重建沿用相同内容的记录，普通上传替换后解除关联。
+        source_key = str(path.resolve())
+        supplied = source_key in (ftp_origins or {})
+        origin = (ftp_origins or {}).get(source_key)
+        previous = previous_state.get(rel, {})
+        if not supplied and previous.get("hash") == current_hash:
+            origin = previous.get("ftp_origin")
+        if supplied or origin is not None:
+            from src.ftp_import import checked_origin
+
+            try:
+                with path.open("rb") as stream:
+                    fingerprint = hashlib.sha256()
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        fingerprint.update(block)
+                    parsed.metadata["ftp_origin"] = checked_origin(origin, stream.tell(), fingerprint.hexdigest())
+            except (OSError, ValueError):
+                if supplied:
+                    summary.failed_files.append(f"{rel}（FTP 来源信息不完整或与下载快照不符，请重新导入）")
+                    summary.file_errors[rel] = "file_changed"
+                    continue
         doc_types_by_rel[rel] = resolve_doc_type(
             path.name, parsed.front_matter,
             istate.doc_type_info_for(previous_state, rel),
@@ -661,6 +688,8 @@ def _ingest_files_impl(
                 project_link={"project_id": meta["project_id"]} if "project_id" in meta else None,
                 visibility_info=info)
             state[rel]["indexed_status"] = meta["status"]
+            if meta.get("ftp_origin"):
+                state[rel]["ftp_origin"] = meta["ftp_origin"]
             if "archive_origin" in entry:
                 state[rel]["archive_origin"] = entry["archive_origin"]
             if entry.get("hash") != digest:
@@ -982,6 +1011,8 @@ def _business_project_catalog(question, direction, filters):
 def _catalog_evidence(question, filters, cfg, *, file_dates=None):
     """精确目录查询：服务端权限过滤后扫描元数据，不调用向量化/生成模型。"""
     start = time.time()
+    if not catalog_allowed():
+        raise PermissionError("MCP 文档列举已关闭，请使用 FTP 查询文件清单")
     date_field, dates = (next(iter(file_dates.items()), ("updated_at", {}))
                          if file_dates is not None else catalog_time(question))
     effective = effective_filters(filters)
@@ -2309,6 +2340,7 @@ def query_evidence(
             "rank": item.rank,
             "score": item.score,
             "source": item.metadata.get("source"),
+            **({"ftp_origin": item.metadata["ftp_origin"]} if item.metadata.get("ftp_origin") else {}),
             "document_id": item.metadata.get("document_id"),
             "path": item.metadata.get("path"),
             "chunk_id": item.metadata.get("chunk_id"),
@@ -2668,6 +2700,7 @@ def answer_stream(
         [username or "", session_id or "stateless", memory_text,
          cfg.chat_context_max_tokens, cfg.chat_recent_turns, cfg.chat_summary_tokens,
          cfg.chat_summary_trigger_tokens, cfg.chat_recall_messages], ensure_ascii=False).encode()).hexdigest()
+    cache_key += f"|catalog={catalog_allowed()}"
     cache_key += f"|date={date.today()}|revision={epoch_at_start!r}"
     cache_allowed = (epoch_at_start[1] is not None and (bool(session_id) or not archive_history)
                      and not project_reference(question))

@@ -79,6 +79,29 @@ class IngestAuditTests(IngestHarness):
     def logs(self, **kwargs):
         return list_logs(page=1, page_size=20, **kwargs)["logs"]
 
+    def test_ftp_duplicate_skipped_and_copy_keeps_original_path(self):
+        import hashlib
+        from src.upload_plan import COPY
+
+        self.upload([("report.md", b"# Original\n\nOriginal note for initial upload.")])
+        data = b"# FTP\n\nA new version of the project report."
+        files = [("report.md", data), ("other.md", data)]
+        origins = [{"server": "cc-ftp", "path": "/project/" + name, "filename": name,
+                    "bytes": len(content), "imported_at": "2026-12-15T12:00:00+00:00",
+                    "sha256": hashlib.sha256(content).hexdigest()} for name, content in files]
+        plan = self.env["_plan_frontend_upload"](files, "learning", ["all"], [], None, None, None,
+                                                  ftp_origins=origins)
+        self.assertIn(COPY, plan[0].options)
+        self.env["_launch_upload_job"](files, plan, {0: COPY}, ["all"], default_allowed_users=[],
+                                       ftp_origins=origins)
+        rows = {r["file_name"]: r for r in self.logs() if r["requested"].get("plugin") == "ftp_import"}
+        self.assertEqual(rows["other.md"]["outcome"], "skipped")
+        self.assertEqual(rows["report.md"]["source_path"], "ftp://cc-ftp/project/report.md")
+        dest = rows["report.md"]["path"]
+        self.assertTrue(dest.endswith("report-2.md"))
+        self.assertEqual(self.ledger()[dest]["ftp_origin"], origins[0])
+        self.assertEqual((self.knowledge / dest).read_bytes(), data)
+
     def test_file_batch_records_real_attributes_and_confirmed_duplicate(self):
         direction = business_directions.create_direction("平台建设")
         project = projects.save_project(projects.ProjectFields("监管平台", direction["id"], None, [], ""))

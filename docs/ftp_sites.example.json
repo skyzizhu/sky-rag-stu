@@ -1,0 +1,10 @@
+{
+  "cc-ftp": {
+    "protocol": "ftps",
+    "host": "ftp.example.com",
+    "port": 21,
+    "root": "/",
+    "encoding": "utf-8",
+    "tls_sha256": ""
+  }
+}
