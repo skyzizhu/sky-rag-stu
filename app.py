@@ -4779,7 +4779,9 @@ def page_term_map():
                          t("termmgr.status.on") if e.get("enabled") else t("termmgr.status.off"),
                          "1" if e.get("sensitive") else "0",
                          e.get("note", "")])
-    actions[-2].download_button(t("termmgr.export"), csv_buffer.getvalue(),
+    # Excel 打开无 BOM 的 UTF-8 CSV 会按系统 ANSI（GBK）解码成乱码——导出带 BOM；
+    # 导入端按 utf-8-sig/gbk 双编码兜底，带 BOM 的导出文件可直接导回
+    actions[-2].download_button(t("termmgr.export"), "\ufeff" + csv_buffer.getvalue(),
                                 file_name="term_map.csv", mime="text/csv",
                                 key="term_map_export", width="stretch")
     # 改动记录独立视图（不占导航菜单）
