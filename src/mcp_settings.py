@@ -12,7 +12,7 @@ def label(key):
 
 
 _LABELS = {
-    "title": ("MCP 能力管理", "MCP 能力管理", "MCP tools", "MCP ツール管理"),
+    "title": ("MCP 能力", "MCP 能力", "MCP tools", "MCP ツール管理"),
     "who": ("设置适用于你名下的所有 MCP 访问令牌，不影响网页问答和其他员工。", "設定適用於你名下的所有 MCP 存取權杖，不影響網頁問答和其他員工。", "Applies to all your MCP tokens. Web chat and other users are unaffected.", "自分の全 MCP トークンに適用します。Web チャットと他の社員には影響しません。"),
     "owner": ("当前账号", "目前帳號", "Account", "アカウント"),
     "changed": ("设置已在其他页面或后台更新。已重新加载，请核对后再保存。", "設定已在其他頁面或後台更新。已重新載入，請確認後再儲存。", "Settings changed elsewhere. Review the reloaded settings before saving.", "別の画面で設定が更新されました。再読み込みした内容を確認して保存してください。"),
