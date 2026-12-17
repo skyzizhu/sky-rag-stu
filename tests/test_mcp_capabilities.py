@@ -277,6 +277,35 @@ class PolicyTests(TempAuthDB):
             left.result()
             right.result()
 
+    def test_direct_call_discards_results_after_access_changes(self):
+        user = self.make_employee()
+        caps.save("alice", "full")
+        token = auth_db.create_token(user["id"])
+        request = SimpleNamespace(headers={"authorization": "Bearer " + token})
+        ctx = SimpleNamespace(request_context=SimpleNamespace(request=request))
+
+        async def change(server, name, arguments):
+            if action == "scope":
+                with auth_db.document_acl_write():
+                    pass
+            elif action == "policy":
+                caps.save("alice", "knowledge")
+            else:
+                auth_db.revoke_token(token[:16])
+            return "must not be returned"
+
+        with (mock.patch.object(ms.mcp, "get_context", return_value=ctx),
+              mock.patch.object(ms.FastMCP, "call_tool", new=change)):
+            for action in ("scope", "policy", "revoked"):
+                caps.save("alice", "full")
+                with self.subTest(action), self.assertRaises(PermissionError):
+                    run(ms.mcp.call_tool("get_document", {}))
+                self.assertIsNone(caps.active_tools.get())
+            with mock.patch.object(auth_db, "retrieval_acl_revision", return_value=None):
+                request.headers["authorization"] = "Bearer " + auth_db.create_token(user["id"])
+                with self.assertRaisesRegex(PermissionError, "暂不可核验"):
+                    run(ms.mcp.call_tool("get_document", {}))
+
     def test_only_the_changed_account_receives_tool_notifications(self):
         self.make_employee()
         self.make_employee("bob")
@@ -374,6 +403,32 @@ class IntegrationTests(IngestHarness):
         self.addCleanup(self.store.client.close)
         self.addCleanup(isolate_app_settings("zh-CN"))
         auth_db.create_user("tester", "test-123")
+
+    def test_answer_and_digest_withhold_unsupported_claims(self):
+        from src.pipeline import QAResult
+        result = QAResult("test", "不应展示的断言", [], "", [], filters={})
+        for topic in (None, "test"):
+            key = "answer" if topic is None else "digest"
+            result.sources = []
+            result.evidence_meta = {"coverage": "complete", "answer_status": "answered"}
+            reply = ms._answer_payload(result, topic=topic)
+            self.assertTrue(reply["refused"])
+            self.assertNotIn("不应展示", reply[key])
+            result.sources = [{"source": "sample.md", "text": "仅作线索"}]
+            for meta in ({"answer_status": "insufficient_evidence"}, {"scope_issue": "conflict"},
+                         {"generation_status": "invalidated"}, {"coverage": "not_found"}):
+                result.evidence_meta = meta
+                reply = ms._answer_payload(result, topic=topic)
+                self.assertTrue(reply["refused"])
+                self.assertNotIn("不应展示", reply[key])
+                self.assertFalse(reply["evidence_policy"]["can_claim_complete"])
+            for meta in ({"scope_fallback": {"issue": "multiple"}}, {"comparison": {"missing": ["A"]}},
+                         {"coverage": "partial"}):
+                result.evidence_meta = {"coverage": "complete", **meta}
+                reply = ms._answer_payload(result, topic=topic)
+                self.assertEqual(reply["answer_status"], "partial")
+                self.assertFalse(reply["evidence_policy"]["can_claim_complete"])
+                self.assertTrue(reply["evidence_policy"]["notices"])
 
     def test_catalog_guard_leaves_web_access_and_citations(self):
         from src import pipeline

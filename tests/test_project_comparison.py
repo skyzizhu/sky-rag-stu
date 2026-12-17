@@ -173,12 +173,9 @@ class ProjectComparisonTests(IngestHarness):
     def test_explicit_filters_and_multiple_scope_errors(self):
         cases = (
             (HIGHEST, {"project_id": [self.project_ids["星云项目"]]}, "conflict"),
-            ("星云、天枢、陌生三个项目里预算最高的是哪个项目？", {}, "unresolved"),
             ("星云、天枢三个项目里预算最高的是哪个项目？", {}, "comparison_count"),
             ("星云、天枢三个项目的预算合计是多少？", {}, "comparison_count"),
-            ("星云、天枢、陌生三个项目的预算合计是多少？", {}, "unresolved"),
             ("星云、星云项目的预算合计多少？", {}, "comparison_count"),
-            ("查星云项目或天枢项目的预算", {}, "multiple"),
         )
         with patch("src.pipeline.get_retriever") as retrieve:
             for question, filters, expected in cases:
@@ -192,6 +189,19 @@ class ProjectComparisonTests(IngestHarness):
         self.assertEqual(meta["coverage"], "partial")
         self.assertNotIn("335", filtered.answer)
 
+    def test_unregistered_or_ambiguous_projects_do_not_authorize_full_comparison(self):
+        # The pipeline can return scoped candidates for unregistered project names.
+        for question in ("星云、天枢、陌生三个项目里预算最高的是哪个项目？",
+                         "星云、天枢、陌生三个项目的预算合计是多少？", "查星云项目或天枢项目的预算"):
+            with self.subTest(question=question), patch("src.pipeline.get_retriever") as retrieve:
+                retrieve.return_value.retrieve.return_value = []
+                result, meta = self.query(question, filters={}, use_llm=False)
+                self.assertEqual(meta["scope_fallback"]["issue"], "multiple")
+                self.assertFalse(result.sources)
+                self.assertNotIn("335", result.answer or "")
+                self.assertFalse(mcp_server._evidence_policy(meta, refused=True)["can_claim_complete"])
+                retrieve.assert_called()
+
     def test_conflicting_amounts_prevent_aggregation_and_quote_preserves_name(self):
         self.ingest([self.write_note("项目预算 144 万元。", "contradiction.md")],
                     default_project_id=self.project_ids["星云项目"])
@@ -204,8 +214,18 @@ class ProjectComparisonTests(IngestHarness):
         self.assertIsNone(parse_project_comparison("星云和天枢的 2024 年预算是多少？"))
 
     def test_permission_change_during_comparison_discards_all_results(self):
-        with patch("src.auth_db.retrieval_acl_revision", side_effect=("current", "changed")):
+        original = pipeline.query_evidence
+        changed = []
+        def change_after_first_project(*args, **kwargs):
+            payload = original(*args, **kwargs)
+            if not changed:
+                with auth_db.document_acl_write():
+                    pass
+                changed.append(True)
+            return payload
+        with patch("src.pipeline.query_evidence", side_effect=change_after_first_project):
             result, meta = self.query(COMBINED, use_llm=False)
+        self.assertTrue(changed)
         self.assertEqual(meta["scope_issue"], "index_changed")
         self.assertFalse(result.sources)
         self.assertFalse(result.retrieved)

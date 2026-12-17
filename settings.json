@@ -12,6 +12,7 @@
   "llm_price_input_cached": 0.2,
   "llm_price_output": 8.0,
   "installed_plugins": [
-    "web_fetcher"
+    "web_fetcher",
+    "ftp_import"
   ]
 }
