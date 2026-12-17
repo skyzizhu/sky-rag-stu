@@ -849,7 +849,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "sidebar.untitled": "未命名会话",
 
         # ---------------- V3.9.2 术语映射表 ----------------
-        "nav.term_map": "映射表",
+        "nav.term_map": "映射表管理",
         "nav.term_logs": "映射表記錄",
         "termmgr.logs.title": "映射表改動記錄",
         "termmgr.logs.caption": "誰在何時對映射表做了什麼（新增/編輯/啟停/刪除/匯入/總開關）。僅含代號與動作，不含真實名稱。",
@@ -1644,7 +1644,7 @@ _CATALOG: dict[str, dict[str, str]] = {
         "sidebar.untitled": "未命名會話",
 
         # ---------------- V3.9.2 術語映射表 ----------------
-        "nav.term_map": "映射表",
+        "nav.term_map": "映射表管理",
         "termmgr.title": "術語映射表",
         "nav.term_logs": "映射表記錄",
         "termmgr.logs.title": "映射表改動記錄",
