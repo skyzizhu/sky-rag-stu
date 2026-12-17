@@ -251,7 +251,6 @@ _CATALOG: dict[str, dict[str, str]] = {
         "nav.status": "系统状态",
         "nav.params": "参数总览",
         "nav.plugins": "插件管理",
-        "nav.learning": "RAG 实现全解",
         "brand.slogan": "企业知识库 · 智能检索问答",
 
         # 通用
@@ -844,9 +843,6 @@ _CATALOG: dict[str, dict[str, str]] = {
         "plugin.footer": "💡 插件是 RAG 的输入源扩展——核心 RAG 流程不感知插件的存在，卸载不影响已有知识卡片。",
 
         # 学习页
-        "learn.title": "📖 RAG 实现全解",
-        "learn.caption": "写给产品经理的节点级学习笔记：每个节点的技术、作用、目标与上下游衔接，基于本项目真实实现。",
-        "learn.missing": "学习笔记文件 realize.md 不存在。",
 
         # 侧边栏历史会话
         "sidebar.history": "🕘 历史会话 · {n}",
@@ -1070,7 +1066,6 @@ _CATALOG: dict[str, dict[str, str]] = {
         "nav.status": "系統狀態",
         "nav.params": "參數總覽",
         "nav.plugins": "外掛管理",
-        "nav.learning": "RAG 實現全解",
         "brand.slogan": "企業知識庫 · 智慧檢索問答",
 
         "common.all": "全部",
@@ -1644,9 +1639,6 @@ _CATALOG: dict[str, dict[str, str]] = {
         "plugin.uninstall": "🗑 解除安裝",
         "plugin.footer": "💡 外掛是 RAG 的輸入源擴充——核心 RAG 流程不感知外掛的存在，解除安裝不影響已有知識卡片。",
 
-        "learn.title": "📖 RAG 實現全解",
-        "learn.caption": "寫給產品經理的節點級學習筆記：每個節點的技術、作用、目標與上下游銜接，基於本專案真實實現。",
-        "learn.missing": "學習筆記文件 realize.md 不存在。",
 
         "sidebar.history": "🕘 歷史會話 · {n}",
         "sidebar.untitled": "未命名會話",
@@ -1859,7 +1851,6 @@ _CATALOG: dict[str, dict[str, str]] = {
         "nav.status": "System Status",
         "nav.params": "Parameters",
         "nav.plugins": "Plugin Manager",
-        "nav.learning": "RAG Deep Dive",
         "brand.slogan": "Enterprise knowledge · AI-powered Q&A",
 
         "common.all": "All",
@@ -2436,9 +2427,6 @@ _CATALOG: dict[str, dict[str, str]] = {
         "plugin.uninstall": "🗑 Uninstall",
         "plugin.footer": "💡 Plugins only extend input sources — the core RAG pipeline is unaware of them, and uninstalling never affects existing knowledge cards.",
 
-        "learn.title": "📖 RAG Deep Dive",
-        "learn.caption": "Node-by-node study notes for product managers: the tech, purpose, goals and hand-offs of every node, based on this project's real implementation.",
-        "learn.missing": "Study notes file realize.md not found.",
 
         "sidebar.history": "🕘 Sessions · {n}",
         "sidebar.untitled": "Untitled session",
@@ -2668,7 +2656,6 @@ _CATALOG: dict[str, dict[str, str]] = {
         "nav.status": "システム状態",
         "nav.params": "パラメータ一覧",
         "nav.plugins": "プラグイン管理",
-        "nav.learning": "RAG実装解説",
         "brand.slogan": "企業ナレッジベース · AI検索質問応答",
 
         "common.all": "すべて",
@@ -3251,9 +3238,6 @@ _CATALOG: dict[str, dict[str, str]] = {
         "plugin.uninstall": "🗑 アンインストール",
         "plugin.footer": "💡 プラグインは入力ソースの拡張にすぎません。コアの RAG パイプラインはプラグインを認識せず、アンインストールしても既存のナレッジカードには影響しません。",
 
-        "learn.title": "📖 RAG実装解説",
-        "learn.caption": "プロダクトマネージャー向けのノード単位学習ノート：各ノードの技術・役割・目標と前後のつながりを、本プロジェクトの実装に基づいて解説します。",
-        "learn.missing": "学習ノート realize.md が見つかりません。",
 
         "sidebar.history": "🕘 セッション履歴 · {n}",
         "sidebar.untitled": "無題のセッション",

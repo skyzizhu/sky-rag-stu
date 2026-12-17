@@ -5031,7 +5031,7 @@ def page_profile():
 
         st.caption(t("profile.perms.inherent"))
         _perm_pills(["nav.chat", "nav.general", "nav.status", "nav.params",
-                     "nav.learning", "nav.plugins", "nav.maintenance"])
+                     "nav.plugins", "nav.maintenance"])
         st.caption(t("profile.perms.assigned"))
         if assigned:
             _perm_pills([_PROFILE_PERM_LABELS[p] for p in assigned])
@@ -5181,17 +5181,6 @@ def page_history():
                            on_click=_history_next_page)
 
 
-# ---------------------------------------------------------------- 页面 10：学习笔记
-def page_learning():
-    st.markdown(f'<div class="section-title">{t("learn.title")}</div>', unsafe_allow_html=True)
-    st.caption(t("learn.caption"))
-    md_path = Path(__file__).parent / "realize.md"
-    if md_path.exists():
-        st.markdown(md_path.read_text(encoding="utf-8"))
-    else:
-        st.info(t("learn.missing"))
-
-
 # ── V3.7 登录门：未登录只渲染登录/注册页，到此为止 ──
 auth_gate()
 
@@ -5224,7 +5213,6 @@ maintenance_page = st.Page(page_maintenance, title=t("nav.maintenance"), icon="�
 status_page = st.Page(page_system_status, title=t("nav.status"), icon="📊", url_path="settings-status")
 params_page = st.Page(page_params_overview, title=t("nav.params"), icon="🧾", url_path="settings-params")
 plugins_page = st.Page(page_plugins, title=t("nav.plugins"), icon="🔌", url_path="plugins")
-learning_page = st.Page(page_learning, title=t("nav.learning"), icon="📖", url_path="learn")
 term_map_page = st.Page(page_term_map, title=t("nav.term_map"), icon="🏷", url_path="term-map")
 
 # 员工：问答固有；其余页面按管理后台分配的前台权限出现。
@@ -5248,7 +5236,7 @@ if "retrieval_settings" in _user_perms:
 settings_pages.append(maintenance_page)
 settings_pages.extend([status_page, params_page])
 # V3.9.1：个人中心组置于「设置」上方（账户/历史会话/学习资料一站式入口）
-employee_nav[t("nav.group.profile")] = [profile_page, history_page, learning_page]
+employee_nav[t("nav.group.profile")] = [profile_page, history_page]
 employee_nav[t("nav.group.settings")] = settings_pages
 employee_nav[t("nav.group.plugins")] = [plugins_page]
 pg = st.navigation(employee_nav)
