@@ -27,13 +27,13 @@
 
 ## 工具名与服务键（前缀）
 
-Agent 配置文件里 `"mcpServers"` 下给这条连接起的键名（如 `cc-rag-mcp`）是**本地服务键**：只存在于客户端，用于显示分组和给工具加命名空间前缀，不会发给服务端。因此 Agent 工具列表里，本服务工具显示为带前缀的全名（Claude/Codex 系为 `mcp__服务键__工具名`，如 `mcp__cc-rag-mcp__knowledge_search`），协议层真正的工具名见上表。
+Agent 配置文件里 `"mcpServers"` 下给这条连接起的键名（如 `cc-rag-mcp`）是**本地服务键**：只存在于客户端，用于显示分组和给工具加命名空间前缀，不会发给服务端。因此 Agent 工具列表里，本服务工具显示为带前缀的全名（Claude/Codex 系为 `mcp__服务键__工具名`，如 `mcp__cc-rag-mcp__cc_knowledge_search`）；协议层真正的工具名自带 `cc_` 前缀，见上表，全局唯一。
 
 对接注意事项：
 
-- **按完整名称调用**：先从 Agent 的工具列表确认带前缀的全名，不要按裸名（如 `cc_knowledge_search`）猜测——很多客户端自带同名工具，裸名匹配会先命中内置工具（WorkBuddy 即如此，返回 404）。
+- **按完整名称调用**：从 Agent 的工具列表里选择（或按 `cc_` 前缀筛选）本服务工具，客户端显示的全名会包含服务键。
 - **服务键可自定义**：键名改成别的（如 `rag`），前缀就变成 `mcp__rag__…`；改键名后需在 Agent 里重连或刷新工具列表。
-- **从旧键名迁移**：历史文档中的 `sky-personal-rag` 已统一更名为 `cc-rag-mcp`，旧前缀的工具名不再有效。
+- **从旧键名迁移**：历史文档中的 `sky-personal-rag` 已统一更名为 `cc-rag-mcp`，旧前缀与旧工具名（knowledge_search 等）均不再有效。
 - **找不到生成类工具**：query 模式只有检索与服务工具；需要 `cc_knowledge_qa`/`cc_knowledge_digest` 需将 `.env` 的 `MCP_MODE` 改为 `answer` 并重启 MCP 服务。
 - 不确定时先调用 `cc_status`（两种模式都提供）确认服务与账号状态。
 
