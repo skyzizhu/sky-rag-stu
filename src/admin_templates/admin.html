@@ -41,6 +41,44 @@
   .card { background: #fff; border: 1px solid #e3e8f2; border-radius: 10px;
           padding: 16px 18px; margin-bottom: 18px; }
   .card h3 { margin: 0 0 12px; font-size: 15px; }
+  /* MCP policy: default behaviour and the site-wide tool ceiling are independent. */
+  .mcp-policy { font-size: 14px; line-height: 1.55; }
+  .mcp-policy h3 { margin-bottom: 2px; }
+  .mcp-policy .muted { font-size: 13px; color: #596881; }
+  .mcp-policy fieldset { padding: 0; margin: 14px 0 0; border: none; min-width: 0; }
+  .mcp-policy legend { padding: 0; font-weight: 600; }
+  .mcp-policy input { accent-color: #3d5af1; width: 16px; height: 16px; flex: none; margin: 3px 0; }
+  .mcp-options, .mcp-tools { display: grid; gap: 10px; margin-top: 8px;
+                            grid-template-columns: repeat(auto-fit,minmax(min(285px,100%),1fr)); }
+  .mcp-policy label { display: flex; gap: 9px; align-items: flex-start; cursor: pointer; }
+  .mcp-policy label span { display: block; overflow-wrap: anywhere; }
+  .mcp-options label { padding: 11px 14px; border: 1px solid #d4dcec; border-radius: 8px; }
+  .mcp-options label:hover { border-color: #90a4ef; }
+  .mcp-options label:has(:checked) { border-color: #3d5af1; background: #f4f7ff; }
+  .mcp-options label:has(:checked) b { color: #2945c3; }
+  .mcp-options .muted { margin-top: 2px; }
+  .mcp-preview { margin: 12px 0 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .mcp-preview strong { color: #2055ab; }
+  .mcp-policy details { padding: 12px 0; border-top: 1px solid #e3e8f2; }
+  .mcp-policy summary { cursor: pointer; font-weight: 600; }
+  .mcp-policy summary span { margin-left: 10px; font-weight: 400; }
+  .mcp-policy details p { margin: 6px 0; }
+  .mcp-policy .mcp-tools { gap: 0 28px; margin: 4px 0 0;
+                           grid-template-columns: repeat(auto-fit,minmax(min(100%,max(315px,50% - 14px)),1fr)); }
+  .mcp-tools label { padding: 9px 4px; align-items: center; border-top: 1px solid #edf0f6; }
+  .mcp-tools label:hover, .mcp-tools label:focus-within { background: #f7f9fd; }
+  .mcp-tools .muted { font-family: Consolas, monospace; font-size: 12px; }
+  .mcp-tools [data-tool] { margin-left: auto; flex: none; font-size: 12px; font-weight: 500;
+                           padding: 2px 8px; border-radius: 5px; }
+  .mcp-tools [data-access="enabled"] { color: #116638; background: #e5f6eb; }
+  .mcp-tools [data-access="optional"] { color: #825000; background: #fff3cf; }
+  .mcp-tools [data-access="denied"] { color: #a12622; background: #fdeaea; }
+  .mcp-tools [data-access="inactive"] { color: #475572; background: #eef1f8; }
+  .mcp-policy summary [data-limit] { display: inline-block; max-width: 100%; margin-left: 8px; }
+  .mcp-policy .mcp-warning { margin: 0 0 10px; padding: 8px 12px; background: #fff5e5; color: #8d470b; border-radius: 6px; }
+  .mcp-actions { border-top: 1px solid #e3e8f2; display: flex; flex-wrap: wrap; padding-top: 12px; gap: 10px; align-items: center; }
+  .mcp-actions .muted { flex: 1 1 190px; }
+  .mcp-policy .mcp-dirty { color: #944e0d; }
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
   .toolbar input, .toolbar select { padding: 7px 10px; border: 1px solid #ccd3e0;
                                     border-radius: 7px; font-size: 13px; }
@@ -2112,24 +2150,206 @@ async function admDelete(id, username) {
 }
 
 /* ---------- 访问令牌 ---------- */
-async function saveMcpPolicy(ev) {
-  ev.preventDefault();
-  const data = new FormData(ev.target);
-  try {
-    await api('POST', '/api/mcp-policy', {allowed:data.getAll('allowed'), default:data.get('preset')});
-    toast('已保存。下次 MCP 请求将按新策略执行。');
-  } catch (e) { toast(e.message, false); }
+const mcpToolNames = {knowledge_search:'原文检索', knowledge_status:'服务状态', knowledge_qa:'知识问答',
+                      knowledge_digest:'跨文档总结', list_documents:'文档清单', get_document:'按编号读文档'};
+
+const mcpAccessLabels = {
+  enabled: '默认启用', optional: '允许自行开启', denied: '管理员禁用', inactive: '当前模式不可用'
+};
+
+function mountMcpPolicy(form, policy) {
+  const currentTools = policy.presets.full;
+  const mode = policy.mode === 'answer' ? '回答模式' : '查询模式';
+  const group = (title, tools) => `
+    <fieldset><legend>${title}</legend>
+      <div class="mcp-tools">${tools.map(k => `
+        <label><input type="checkbox" name="allowed" value="${esc(k)}" ${policy.allowed.includes(k) ? 'checked' : ''}>
+          <span>${esc(mcpToolNames[k])}<span class="muted">${esc(k)}</span></span>
+          <span data-tool="${esc(k)}"></span>
+        </label>`).join('')}</div>
+    </fieldset>`;
+  form.innerHTML = `
+    <h3>MCP 能力管理 <span class="muted">· {{ mcp_server_name }}</span></h3>
+    <div class="muted">员工首次使用时跟随管理员。更改默认预设仅影响选择「跟随管理员」的员工和本机 stdio 服务。</div>
+    <fieldset><legend>员工默认预设</legend>
+      <div class="mcp-options">
+        <label><input type="radio" name="preset" value="knowledge" ${policy.default === 'knowledge' ? 'checked' : ''}>
+          <span><b>仅知识检索</b><span class="muted">检索知识并保留出处。已接入 FTP 的团队建议选此项。</span></span>
+        </label>
+        <label><input type="radio" name="preset" value="full" ${policy.default === 'full' ? 'checked' : ''}>
+          <span><b>完整检索</b><span class="muted">在知识检索基础上，增加管理员允许的文档清单和按编号读取。</span></span>
+        </label>
+      </div>
+    </fieldset>
+    <div class="mcp-preview" aria-live="polite">
+      <b>跟随管理员时可用</b><strong data-preview></strong><span class="muted">${mode} · ${esc(policy.mode)}</span>
+    </div>
+    <details>
+      <summary>高级权限限制 <span class="muted" data-limit></span></summary>
+      <p class="muted">勾选表示允许使用。切换预设只改变默认启用的工具，勾选保持不变。取消勾选并保存后，所有员工都无法使用该工具。</p>
+      ${group('当前模式支持的工具', policy.tools.filter(k => currentTools.includes(k)))}
+      ${group('仅' + (policy.mode === 'answer' ? '查询' : '回答') + '模式支持的工具', policy.tools.filter(k => !currentTools.includes(k)))}
+    </details>
+    <div class="mcp-warning" role="status" hidden></div>
+    <div class="mcp-actions">
+      <span class="muted" data-state></span>
+      <button type="button" class="ghost" data-reset>撤销更改</button>
+      <button type="submit">保存策略</button>
+    </div>`;
+
+  const get = selector => form.querySelector(selector);
+  const state = get('[data-state]');
+  const reset = get('[data-reset]');
+  const submit = get('[type=submit]');
+  let saved = {default:policy.default, allowed:policy.allowed};
+  let saving = false;
+  function preview() {
+    const data = new FormData(form);
+    const draft = {default:data.get('preset'), allowed:data.getAll('allowed')};
+    const active = currentTools.filter(k => draft.allowed.includes(k));
+    const enabled = policy.tools.filter(k => policy.presets[draft.default].includes(k) && draft.allowed.includes(k));
+    const removed = saved.allowed.filter(k => !draft.allowed.includes(k));
+    const added = draft.allowed.filter(k => !saved.allowed.includes(k));
+    const dirty = draft.default !== saved.default || removed.length > 0 || added.length > 0;
+    const names = keys => keys.map(k => mcpToolNames[k]).join('、');
+    get('[data-preview]').textContent = enabled.length ? `${enabled.length} 项 · ${names(enabled)}` : '无可用工具';
+    const counts = {enabled:0, optional:0, denied:0, inactive:0};
+    for (const badge of form.querySelectorAll('[data-tool]')) {
+      const k = badge.dataset.tool;
+      // An explicit restriction applies even after the service switches modes.
+      let status = 'optional';
+      if (!draft.allowed.includes(k)) status = 'denied';
+      else if (!currentTools.includes(k)) status = 'inactive';
+      else if (enabled.includes(k)) status = 'enabled';
+      badge.dataset.access = status;
+      badge.textContent = mcpAccessLabels[status];
+      counts[status]++;
+    }
+    get('[data-limit]').textContent = Object.entries(counts)
+      .filter(([, n]) => n > 0)
+      .map(([status, n]) => `${mcpAccessLabels[status]} ${n} 项`).join('　·　');
+    const notes = [];
+    if (!active.length) notes.push('当前模式下所有员工都将无法使用 MCP 工具。');
+    else if (!enabled.length) notes.push('跟随管理员的员工在当前模式下将没有可用工具。');
+    else if (draft.default === 'full' && enabled.length === policy.presets.knowledge.filter(k => draft.allowed.includes(k)).length)
+      notes.push('文档工具均被禁用，当前两种预设的效果相同。');
+    if (removed.length) notes.push('将对全员禁用「' + names(removed) + '」。');
+    if (added.length) notes.push('将重新允许「' + names(added) + '」。员工能否使用取决于服务模式和个人设置。');
+    const warning = get('.mcp-warning');
+    warning.textContent = notes.join(' ');
+    warning.hidden = !notes.length;
+    state.textContent = dirty ? '有未保存的更改，以上为保存后的预览。' : '当前策略已生效';
+    state.classList.toggle('mcp-dirty', dirty);
+    reset.hidden = !dirty;
+    submit.disabled = !dirty || saving;
+    return {draft, confirm: (removed.length || added.length || !enabled.length) ? notes.join(' ') : ''};
+  }
+  reset.onclick = () => {
+    for (const el of form.querySelectorAll('input'))
+      el.checked = el.name === 'preset' ? saved.default === el.value : saved.allowed.includes(el.value);
+    preview();
+  };
+  form.onchange = preview;
+  form.onsubmit = ev => {
+    ev.preventDefault();
+    const {draft, confirm} = preview();
+    if (submit.disabled) return;
+    async function save() {
+      if (saving || !form.isConnected) return;
+      saving = true;
+      submit.disabled = true;
+      reset.disabled = true;
+      for (const el of form.querySelectorAll('input')) el.disabled = true;
+      try {
+        await api('POST','/api/mcp-policy', {...draft, expected:saved});
+        saved = draft;
+        toast('策略已保存，下次 MCP 调用生效。');
+      } catch (e) {
+        toast(e.message, false);
+      } finally {
+        saving = false;
+        reset.disabled = false;
+        for (const el of form.querySelectorAll('input')) el.disabled = false;
+        preview();
+      }
+    }
+    if (confirm) confirmDo('确认更改 MCP 策略', confirm, save, '确认保存');
+    else save();
+  };
+  preview();
 }
 
+function mcpPolicyNotice(panel, message) {
+  panel.innerHTML = `
+    <div class="card mcp-policy" role="status">
+      <h3>MCP 能力管理</h3>
+      <p class="muted">${esc(message)} 令牌管理可独立使用。</p>
+      <button type="button" class="secondary">重新加载策略</button>
+    </div>`;
+  panel.querySelector('button').onclick = () => loadMcpPolicy(panel);
+}
+
+async function loadMcpPolicy(panel) {
+  panel.innerHTML = '<div class="card muted" role="status">正在加载 MCP 能力策略…</div>';
+  try {
+    const policy = await api('GET', '/api/mcp-policy');
+    if (!panel.isConnected) return;
+    const validTools = list => Array.isArray(list) &&
+      list.every(k => typeof k === 'string' && Object.hasOwn(mcpToolNames, k));
+    if (!validTools(policy?.tools) || !policy.tools.length || !validTools(policy.allowed) ||
+        !policy.allowed.every(k => policy.tools.includes(k)) ||
+        !['knowledge', 'full'].includes(policy.default)) {
+      mcpPolicyNotice(panel, '策略数据不完整，已暂停编辑。请检查管理后台版本。');
+      return;
+    }
+    // A hot-reloaded template may be served by a process predating the preview API.
+    // Never infer a mode or write guessed permissions back to that process.
+    const presets = policy.presets;
+    if (!['query', 'answer'].includes(policy.mode) ||
+        !validTools(presets?.full) || !presets.full.length ||
+        !validTools(presets?.knowledge) || !presets.knowledge.length ||
+        !presets.full.every(k => policy.tools.includes(k)) ||
+        !presets.knowledge.every(k => presets.full.includes(k))) {
+      const label = policy.default === 'knowledge' ? '仅知识检索' : '完整检索';
+      mcpPolicyNotice(panel, `当前默认预设为「${label}」。后台未提供完整的工具预览，请重启管理后台后重新加载策略。`);
+      return;
+    }
+    const form = document.createElement('form');
+    form.id = 'mcp-policy';
+    form.className = 'card mcp-policy';
+    mountMcpPolicy(form, policy);
+    panel.replaceChildren(form);
+  } catch (e) {
+    if (panel.isConnected) mcpPolicyNotice(panel, '无法加载能力策略，请稍后重试。');
+  }
+}
+
+let tokenRequest = 0;
 async function renderTokens() {
-  const policy = await api('GET', '/api/mcp-policy');
-  const names = {knowledge_search:'原文检索', knowledge_status:'服务状态', knowledge_qa:'知识问答',
-                 knowledge_digest:'跨文档总结', list_documents:'文档清单', get_document:'按编号读文档'};
-  const d = await api('GET', '/api/tokens' + (tokenStatus ? `?status=${encodeURIComponent(tokenStatus)}` : ''));
-  const users = (await api('GET', '/api/users')).users;
+  const request = ++tokenRequest;
+  if (!$('#token-controls')) {
+    $('#view').innerHTML = '<div id="mcp-policy-panel"></div><div id="token-controls">正在加载令牌…</div>';
+    void loadMcpPolicy($('#mcp-policy-panel'));
+  }
+  const controls = $('#token-controls');
+  try {
+    const [d, {users}] = await Promise.all([
+      api('GET', '/api/tokens' + (tokenStatus ? `?status=${encodeURIComponent(tokenStatus)}` : '')),
+      api('GET', '/api/users')
+    ]);
+    if (!controls.isConnected || request !== tokenRequest) return;
+    showTokenControls(controls, d.tokens, users);
+  } catch (e) {
+    if (!controls.isConnected || request !== tokenRequest) return;
+    controls.innerHTML = '<div class="card" role="alert">无法加载令牌列表。 <button type="button" class="secondary">重新加载令牌</button></div>';
+    controls.querySelector('button').onclick = renderTokens;
+  }
+}
+
+function showTokenControls(controls, tokens, users) {
   const ownerDepartments = new Map(users.map(u => [u.username, u.department]));
   const userOpts = users.map(u => `<option value="${esc(u.username)}">${esc(u.username)}</option>`).join('');
-  const rows = d.tokens.map(t => `
+  const rows = tokens.map(t => `
     <tr>
       <td class="mono">${esc(t.token_prefix)}…</td>
       <td>${esc(t.username || '—')}/${esc(ownerDepartments.get(t.username) || '未分配部门')}</td>
@@ -2141,24 +2361,7 @@ async function renderTokens() {
       <td>${t.revoked ? '' :
         `<button class="mini danger" onclick="tokenRevoke('${esc(t.token_prefix)}')">吊销</button>`}</td>
     </tr>`).join('');
-  $('#view').innerHTML = `
-    <div class="card">
-      <h3>MCP 能力管理 · {{ mcp_server_name }}</h3>
-      <div class="muted">勾选员工可开启的工具。取消勾选将对所有员工生效，服务模式与文档访问权限仍然有效。默认预设适用于跟随管理员的员工及本机 stdio 服务。</div>
-      <form onsubmit="return saveMcpPolicy(event)">
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:12px;margin:16px 0">
-          ${policy.tools.map(k => `<label><input type="checkbox" style="width:auto" name="allowed" value="${esc(k)}"
-            ${policy.allowed.includes(k) ? 'checked' : ''}> ${esc(names[k])} <span class="muted">${esc(k)}</span></label>`).join('')}
-        </div>
-        <div class="row">
-          <label>默认预设 <select name="preset">
-            <option value="knowledge" ${policy.default === 'knowledge' ? 'selected' : ''}>仅知识检索</option>
-            <option value="full" ${policy.default === 'full' ? 'selected' : ''}>完整检索</option>
-          </select></label>
-          <button type="submit">保存策略</button>
-        </div>
-      </form>
-    </div>
+  controls.innerHTML = `
     <div class="card">
       <h3>签发新令牌</h3>
       <form class="row" onsubmit="return tokenCreate(event)">
@@ -2172,7 +2375,7 @@ async function renderTokens() {
     </div>
     <div class="card">
       <div class="toolbar" style="align-items:center">
-        <h3 style="margin:0">令牌列表（${d.tokens.length}）</h3>
+        <h3 style="margin:0">令牌列表（${tokens.length}）</h3>
         <select aria-label="按状态筛选" onchange="tokenStatus=this.value; renderTokens()">
           <option value="">全部状态</option>
           <option value="active" ${tokenStatus === 'active' ? 'selected' : ''}>有效</option>

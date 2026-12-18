@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
+import os
 
 from src import auth_db
 
@@ -15,9 +16,16 @@ MODE_TOOLS = {
 DOCUMENTS = frozenset({"list_documents", "get_document"})
 TOOLS = tuple(dict.fromkeys(name for tools in MODE_TOOLS.values() for name in tools))
 ALL = frozenset(TOOLS)
-PRESETS = ("knowledge", "full")
+DEFAULT_PRESET = "knowledge"
+PRESETS = (DEFAULT_PRESET, "full")
 # None is reserved for non-MCP paths such as Streamlit web QA.
 active_tools: ContextVar[frozenset[str] | None] = ContextVar("active_mcp_tools", default=None)
+
+
+def configured_mode():
+    """Mode for UI previews, matching the server's fallback for invalid settings."""
+    mode = os.getenv("MCP_MODE", "query").strip().lower()
+    return mode if mode in MODE_TOOLS else "query"
 
 
 def catalog_allowed():
@@ -34,7 +42,7 @@ def checked(names):
 @dataclass(frozen=True)
 class Policy:
     allowed: frozenset[str] = ALL
-    default: str = "knowledge"
+    default: str = DEFAULT_PRESET
     preset: str = "inherit"
     custom: frozenset[str] = frozenset()
     owner_id: int | None = None
@@ -67,7 +75,7 @@ def _policy(conn, username):
     if username is not None and row["id"] is None:
         raise PermissionError("Invalid MCP account")
     return Policy(checked(json.loads(row["allowed"])) if row["allowed"] is not None else ALL,
-                  row["default_preset"] or "knowledge", row["preset"] or "inherit",
+                  row["default_preset"] or DEFAULT_PRESET, row["preset"] or "inherit",
                   checked(json.loads(row["enabled"])) if row["enabled"] is not None else frozenset(),
                   owner_id=row["id"])
 
@@ -85,18 +93,21 @@ def read(username=None):
         return _policy(conn, username)
 
 
-def set_limits(allowed, default):
+class StaleSettings(ValueError):
+    """The page no longer corresponds to the active account or saved settings."""
+
+
+def set_limits(allowed, default, *, expected: Policy | None = None):
     allowed = checked(allowed)
     if default not in PRESETS:
         raise ValueError("Invalid default preset")
     with _connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if expected is not None and expected != _policy(conn, None):
+            raise StaleSettings("Reload MCP policy")
         conn.execute("""INSERT INTO mcp_policy VALUES(1,?,?)
             ON CONFLICT(id) DO UPDATE SET allowed=excluded.allowed, default_preset=excluded.default_preset""",
             (json.dumps(sorted(allowed)), default))
-
-
-class StaleSettings(ValueError):
-    """The page no longer corresponds to the active account or saved settings."""
 
 
 def save(username, preset, names=(), *, expected: Policy | None = None):

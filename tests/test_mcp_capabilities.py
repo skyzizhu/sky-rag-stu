@@ -357,6 +357,33 @@ class PolicyTests(TempAuthDB):
         self.assertEqual(admin_app.api_mcp_policy(admin)["allowed"], ["list_documents"])
         self.assertEqual(caps.read().selection(), {"list_documents"})
 
+    def test_admin_preview_and_concurrent_edits(self):
+        from src import admin_app
+        from starlette.requests import Request
+
+        admin = {"username": "manager"}
+        request = Request({"type": "http", "headers": []})
+        self.make_employee()
+        caps.save("alice", "full")
+        for mode in ("query", "answer", "invalid"):
+            with mock.patch.dict(os.environ, MCP_MODE=mode):
+                data = admin_app.api_mcp_policy(admin)
+                expected_mode = "answer" if mode == "answer" else "query"
+                self.assertEqual(data["mode"], expected_mode)
+                for preset in caps.PRESETS:
+                    self.assertEqual(set(data["presets"][preset]),
+                                     caps.Policy(default=preset).effective(expected_mode))
+        snapshot = {"default": data["default"], "allowed": data["allowed"]}
+        body = admin_app.MCPPolicyBody(default="full", allowed=["knowledge_status"], expected=snapshot)
+        admin_app.api_set_mcp_policy(body, request, admin)
+        self.assertEqual(caps.read("alice").preset, "full")
+        self.assertEqual(caps.read("alice").selection(), {"knowledge_status"})
+        stale = admin_app.MCPPolicyBody(default="knowledge", allowed=[], expected=snapshot)
+        with self.assertRaises(admin_app.HTTPException) as caught:
+            admin_app.api_set_mcp_policy(stale, request, admin)
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(caps.read().selection(), {"knowledge_status"})
+
     def test_token_scoped_list_and_calls_ignore_previous_session_identity(self):
         alice = self.make_employee()
         bob = self.make_employee("bob")
@@ -514,6 +541,29 @@ class IntegrationTests(IngestHarness):
         self.assertTrue(app.warning)
         self.assertEqual(caps.read("tester").selection(), set())
         self.assertEqual(caps.read("second").preset, "knowledge")
+
+    def test_default_follows_admin_and_preserves_explicit_choice(self):
+        app = self._settings_app().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.radio[0].value, "inherit")
+        self.assertEqual(app.radio[0].options[0], "跟随管理员 (仅知识检索)")
+        self.assertEqual(sum(t.value for t in app.toggle), 2)
+        caps.set_limits(caps.TOOLS, "full")
+        app.run()
+        self.assertEqual(app.radio[0].value, "inherit")
+        self.assertEqual(app.radio[0].options[0], "跟随管理员 (完整检索)")
+        self.assertEqual(sum(t.value for t in app.toggle), 4)
+        app.radio[0].set_value("knowledge").run()
+        app.button[0].click().run()
+        self.assertEqual(self._settings_app().run().radio[0].value, "knowledge")
+        caps.set_limits(["list_documents"], "full")
+        app.run()
+        self.assertTrue(app.warning)
+        self.assertEqual(sum(t.value for t in app.toggle), 0)
+        app.radio[0].set_value("inherit").run()
+        app.button[0].click().run()
+        self.assertEqual(caps.read("tester").preset, "inherit")
+        self.assertEqual(caps.read("tester").effective("query"), {"list_documents"})
 
     def test_settings(self):
         # Simulate Streamlit hot reload before either of the other services restarts.

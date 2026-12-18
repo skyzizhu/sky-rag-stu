@@ -1,7 +1,6 @@
 """Employee MCP settings, scoped to the signed-in employee and all their PATs."""
 from dataclasses import replace
 import logging
-import os
 import sqlite3
 
 from src import i18n, mcp_capabilities as caps
@@ -22,7 +21,11 @@ _LABELS = {
     "knowledge": ("仅知识检索", "僅知識檢索", "Knowledge only", "ナレッジ検索のみ"),
     "full": ("完整检索", "完整檢索", "Full retrieval", "すべての検索"),
     "custom": ("自定义", "自訂", "Custom", "カスタム"),
-    "guide": ("已接入 FTP？建议选「仅知识检索」。仍会返回引用来源。选择「自定义」可逐项开关。", "已接入 FTP？建議選「僅知識檢索」。仍會傳回引用來源。選「自訂」可逐項開關。", "Using FTP? Choose Knowledge only to keep citations without file tools. Select Custom to edit individual tools.", "FTP 連携時はナレッジ検索のみを推奨します。出典は残ります。個別の変更にはカスタムを選択します。"),
+    "guide_inherit": ("默认跟随管理员。管理员调整默认预设后，你的工具会随之更新。", "預設跟隨管理員。管理員調整預設後，你的工具會隨之更新。", "Your tools follow changes to the admin default.", "管理者が既定値を変更すると、利用できるツールも変わります。"),
+    "guide_knowledge": ("保留知识检索和引用来源，不启用文档清单和按编号读取。适合搭配 FTP 使用。", "保留知識檢索和引用來源，不啟用文件清單和依編號讀取。適合搭配 FTP。", "Keep knowledge tools and citations without document listing or reading by ID. Recommended with FTP.", "出典付きの検索を利用し、文書一覧と ID 読み取りを無効にします。FTP 併用時に適しています。"),
+    "guide_full": ("启用当前模式下管理员允许的全部工具，文档访问权限保持不变。", "啟用目前模式中管理員允許的所有工具，文件存取權限不變。", "Use every tool allowed in this mode. Document access stays unchanged.", "このモードで許可された全ツールを利用します。文書の閲覧権限は変わりません。"),
+    "guide_custom": ("可逐项开关工具。管理员关闭的工具无法自行开启。", "可逐項切換工具。管理員關閉的工具無法自行開啟。", "Choose individual tools. Tools disabled by an admin stay off.", "ツールを個別に選択できます。管理者が無効にしたツールは利用できません。"),
+    "empty": ("此设置下没有可用工具。", "此設定下沒有可用工具。", "No tools are available with these settings.", "この設定では利用できるツールがありません。"),
     "knowledge_search": ("检索原文片段", "檢索原文片段", "Search passages", "原文の検索"),
     "knowledge_qa": ("知识问答", "知識問答", "Answer questions", "ナレッジ回答"),
     "knowledge_digest": ("跨文档总结", "跨文件摘要", "Summarize sources", "複数文書の要約"),
@@ -65,9 +68,7 @@ def render(st, username):
 
 
 def _controls(st, username, policy):
-    mode = os.getenv("MCP_MODE", "query").strip().lower()
-    if mode not in caps.MODE_TOOLS:
-        mode = "query"
+    mode = caps.configured_mode()
     tools = caps.MODE_TOOLS[mode]
     prefix = f"mcp_pref:{policy.owner_id}:{mode}:"
     choices = ("inherit", *caps.PRESETS, "custom")
@@ -76,7 +77,9 @@ def _controls(st, username, policy):
 
     preset = st.radio(label("preset"), choices, index=choices.index(policy.preset),
                       format_func=title, horizontal=True, key=prefix+"preset")
-    st.caption(label("guide"))
+    st.caption(label("guide_" + preset))
+    if preset == "inherit":
+        st.caption(label("guide_" + policy.default))
     custom = preset == "custom"
     selected = policy.selection() if custom else policy.selection(preset)
     # Keep personal choices for tools in the other server mode.
@@ -95,7 +98,10 @@ def _controls(st, username, policy):
                                key=prefix+f"{preset}:{name}:{int(locked)}:{int(name in selected)}")
                 if not locked and on:
                     enabled.add(name)
-    st.caption(label("count").format(mode=mode, n=len(enabled.intersection(tools))))
+    effective = enabled.intersection(tools)
+    st.caption(label("count").format(mode=mode, n=len(effective)))
+    if not effective:
+        st.warning(label("empty"))
     if st.button(label("save"), type="primary", key=prefix+"save"):
         caps.save(username, preset, sorted(enabled) if custom else (), expected=policy)
         st.session_state["mcp_pref:snapshot"] = replace(

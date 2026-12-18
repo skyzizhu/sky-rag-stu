@@ -28,6 +28,7 @@ OPERATIONS = {
     'api_admin_delete': ('admin_delete', '删除管理员'),
     'api_user_profile': ('profile_update', '修改员工资料'),
     'api_user_transfer': ('employee_transfer', '调整员工部门'),
+    'api_set_mcp_policy': ('mcp_policy', '更新 MCP 能力策略'),
     'api_token_create': ('token_create', '签发访问令牌'),
     'api_token_revoke': ('token_revoke', '吊销访问令牌'),
 }

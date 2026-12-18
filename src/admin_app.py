@@ -1103,23 +1103,36 @@ def api_user_transfer(user_id: int, body: TransferBody, request: Request,
 
 
 # ---------------------------------------------------------------- JSON API：访问令牌
-class MCPPolicyBody(BaseModel):
+class MCPPolicyValues(BaseModel):
     allowed: list[str]
     default: Literal["knowledge", "full"]
+
+
+class MCPPolicyBody(MCPPolicyValues):
+    expected: MCPPolicyValues | None = None
 
 
 @app.get("/api/mcp-policy")
 def api_mcp_policy(_: dict = Depends(require_admin_api)):
     from src import mcp_capabilities as caps
     policy = caps.read()
-    return {"ok": True, "tools": caps.TOOLS, "allowed": sorted(policy.allowed), "default": policy.default}
+    mode = caps.configured_mode()
+    # Preview from the same definitions as the service, before applying draft limits.
+    presets = {name: sorted(caps.Policy(default=name).effective(mode)) for name in caps.PRESETS}
+    return {"ok": True, "tools": caps.TOOLS, "allowed": sorted(policy.allowed),
+            "default": policy.default, "mode": mode, "presets": presets}
 
 
 @app.post("/api/mcp-policy")
 def api_set_mcp_policy(body: MCPPolicyBody, request: Request, admin: dict = Depends(require_admin_api)):
     from src import mcp_capabilities as caps
     try:
-        caps.set_limits(body.allowed, body.default)
+        expected = None
+        if body.expected is not None:
+            expected = caps.Policy(allowed=caps.checked(body.expected.allowed), default=body.expected.default)
+        caps.set_limits(body.allowed, body.default, expected=expected)
+    except caps.StaleSettings:
+        raise HTTPException(status_code=409, detail="策略已被其他管理员修改，请重新加载后再保存。") from None
     except ValueError:
         raise HTTPException(status_code=400, detail="无效的 MCP 工具") from None
     _log_from_admin(request, "mcp_policy", admin["username"],
