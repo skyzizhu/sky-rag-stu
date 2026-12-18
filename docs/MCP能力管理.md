@@ -9,7 +9,7 @@
 | cc_knowledge_search | 知识 | 有 | 无 | 保留 | 检索原文片段，返回 matches、证据覆盖范围和来源 |
 | cc_knowledge_qa | 知识 | 无 | 有 | 保留 | 生成回答，提供 sources 和依据 |
 | cc_knowledge_digest | 知识 | 无 | 有 | 保留 | 围绕主题综合多份资料并标注出处 |
-| cc_status | 服务 | 有 | 有 | 保留 | 查看依赖、服务模式和个人实际可用工具 |
+| cc_knowledge_status | 服务 | 有 | 有 | 保留 | 查看依赖、服务模式和个人实际可用工具 |
 | cc_list_documents | 文档 | 有 | 有 | 关闭 | 分页列出可访问的文档及版本信息，同时控制问答中的文件目录盘点 |
 | cc_get_document | 文档 | 有 | 有 | 关闭 | 按文档编号和可选版本读取知识库全文或分页内容 |
 
@@ -35,7 +35,7 @@ Agent 配置文件里 `"mcpServers"` 下给这条连接起的键名（如 `cc-ra
 - **服务键可自定义**：键名改成别的（如 `rag`），前缀就变成 `mcp__rag__…`；改键名后需在 Agent 里重连或刷新工具列表。
 - **从旧键名迁移**：历史文档中的 `sky-personal-rag` 已统一更名为 `cc-rag-mcp`，旧前缀与旧工具名（knowledge_search 等）均不再有效。
 - **找不到生成类工具**：query 模式只有检索与服务工具；需要 `cc_knowledge_qa`/`cc_knowledge_digest` 需将 `.env` 的 `MCP_MODE` 改为 `answer` 并重启 MCP 服务。
-- 不确定时先调用 `cc_status`（两种模式都提供）确认服务与账号状态。
+- 不确定时先调用 `cc_knowledge_status`（两种模式都提供）确认服务与账号状态。
 
 ## 没有加载技能时的行为
 

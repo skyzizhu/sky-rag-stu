@@ -10,8 +10,8 @@ import os
 from src import auth_db
 
 MODE_TOOLS = {
-    "query": ("cc_knowledge_search", "cc_status", "cc_get_document", "cc_list_documents"),
-    "answer": ("cc_knowledge_qa", "cc_knowledge_digest", "cc_status", "cc_get_document", "cc_list_documents"),
+    "query": ("cc_knowledge_search", "cc_knowledge_status", "cc_get_document", "cc_list_documents"),
+    "answer": ("cc_knowledge_qa", "cc_knowledge_digest", "cc_knowledge_status", "cc_get_document", "cc_list_documents"),
 }
 DOCUMENTS = frozenset({"cc_list_documents", "cc_get_document"})
 TOOLS = tuple(dict.fromkeys(name for tools in MODE_TOOLS.values() for name in tools))

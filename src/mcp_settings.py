@@ -29,7 +29,7 @@ _LABELS = {
     "cc_knowledge_search": ("检索原文片段", "檢索原文片段", "Search passages", "原文の検索"),
     "cc_knowledge_qa": ("知识问答", "知識問答", "Answer questions", "ナレッジ回答"),
     "cc_knowledge_digest": ("跨文档总结", "跨文件摘要", "Summarize sources", "複数文書の要約"),
-    "cc_status": ("查看服务状态", "查看服務狀態", "Check service status", "サービス状態"),
+    "cc_knowledge_status": ("查看服务状态", "查看服務狀態", "Check service status", "サービス状態"),
     "cc_list_documents": ("列举文档和查询文件清单", "列出文件和查詢清單", "List documents and inventories", "文書一覧と目録"),
     "cc_get_document": ("按编号读取文档全文或片段", "依編號讀取文件全文或片段", "Read documents by ID", "ID で全文や抜粋を取得"),
     "docs": ("文档工具", "文件工具", "Document tools", "文書ツール"),
