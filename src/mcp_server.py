@@ -1,4 +1,4 @@
-"""MCP Server：把长城互联网知识库暴露为 Agent 可调用的知识工具（V3.2）。
+"""cc-rag-mcp：把长城互联网 cc-rag 知识库暴露为 Agent 可调用的知识工具（V3.2）。
 
 设计原则：
 - 零侵入：只 import src.pipeline / src.context 的既有入口，不改动任何核心
@@ -13,9 +13,9 @@
 客户端配置示例（如 Claude Desktop / ZCode 的 MCP 配置）：
     {
       "mcpServers": {
-        "sky-personal-rag": {
-          "command": "/Users/skyzizhu/sky-rag-stu/.venv/bin/python",
-          "args": ["/Users/skyzizhu/sky-rag-stu/src/mcp_server.py"]
+        "cc-rag-mcp": {
+          "command": "/Users/你的用户名/cc-rag/.venv/bin/python",
+          "args": ["/Users/你的用户名/cc-rag/src/mcp_server.py"]
         }
       }
     }
@@ -55,6 +55,7 @@ from mcp.server.lowlevel.server import NotificationOptions
 from dotenv import load_dotenv
 
 from src import mcp_capabilities as caps
+from src.branding import MCP_SERVER_NAME
 
 load_dotenv()
 from mcp.server.transport_security import TransportSecuritySettings
@@ -197,7 +198,7 @@ class _ScopedMCP(FastMCP):
 
 
 # 局域网部署使用令牌中间件验证每个请求。
-mcp = _ScopedMCP("sky-personal-rag", lifespan=_policy_lifespan,
+mcp = _ScopedMCP(MCP_SERVER_NAME, lifespan=_policy_lifespan,
     instructions=(
         "按当前账号已开放的工具检索企业知识。查正文和条款时核对实际范围、版本和来源。"
         "找远程文件、目录和原件版本请使用 FTP。仅查知识时不访问 FTP 或本地磁盘。"
@@ -1376,7 +1377,7 @@ def _run_http() -> None:
     asgi_app = _TokenAuthMiddleware(mcp.streamable_http_app())
     host = os.environ.get("MCP_HTTP_HOST", "0.0.0.0")
     port = int(os.environ.get("MCP_HTTP_PORT", "8760"))
-    print(f"📡 MCP Server (streamable-http) 监听 http://{host}:{port}/mcp（PAT 鉴权）"
+    print(f"📡 {MCP_SERVER_NAME} (streamable-http) 监听 http://{host}:{port}/mcp（PAT 鉴权）"
           f"｜模式 MCP_MODE={MCP_MODE}｜工具：{'、'.join(REGISTERED_TOOLS)}")
     uvicorn.run(asgi_app, host=host, port=port)
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RAG管理后台 · 长城互联网</title>
+<title>{{ product_name }} 管理后台 · 长城互联网</title>
 <link rel="icon" type="image/svg+xml" href="/static/gw_admin_icon.svg">
 <style>
   * { box-sizing: border-box; }
@@ -250,7 +250,7 @@
 <aside class="sidebar">
   <div class="brand"><img src="/static/gw_logo.png" alt="长城互联网"
         style="display:block;height:34px;width:auto;max-width:100%;object-fit:contain;
-               margin:0 0 8px;background:#fff;border-radius:4px;padding:1px 3px;"> 长城互联网<span>RAG管理后台</span></div>
+               margin:0 0 8px;background:#fff;border-radius:4px;padding:1px 3px;"> 长城互联网<span>{{ product_name }} 管理后台</span></div>
   <nav id="tabs"></nav>
   <span class="spacer"></span>
   <div class="who">👤 <b>{{ admin['username'] }}</b><br>
@@ -1012,7 +1012,7 @@ async function downloadDataExport() {
     const header = response.headers.get('content-disposition') || '';
     const match = header.match(/filename="([^"]+)"/);
     url = URL.createObjectURL(blob); link = document.createElement('a');
-    link.href = url; link.download = match ? match[1] : 'sky_rag_backup.db';
+    link.href = url; link.download = match ? match[1] : '{{ product_name }}_backup.db';
     document.body.appendChild(link); link.click();
     toast('数据库快照已下载，请妥善保管');
   } finally {
@@ -2143,7 +2143,7 @@ async function renderTokens() {
     </tr>`).join('');
   $('#view').innerHTML = `
     <div class="card">
-      <h3>MCP 能力管理</h3>
+      <h3>MCP 能力管理 · {{ mcp_server_name }}</h3>
       <div class="muted">勾选员工可开启的工具。取消勾选将对所有员工生效，服务模式与文档访问权限仍然有效。默认预设适用于跟随管理员的员工及本机 stdio 服务。</div>
       <form onsubmit="return saveMcpPolicy(event)">
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(245px,1fr));gap:12px;margin:16px 0">

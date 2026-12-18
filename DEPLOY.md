@@ -1,4 +1,6 @@
-# 企业知识库部署手册
+# cc-rag 企业知识库部署手册
+
+新安装示例使用 `cc-rag` 目录。升级时保留现有路径、配置和数据，更新服务后重启前台、管理后台及已启用的 MCP。Agent 的 MCP 连接名称建议填写 `cc-rag-mcp`，地址和令牌不变。
 
 推荐在公司内网或 VPN 部署。开机常驻、HTTPS 接入、备份恢复和升级见 [生产运维说明](docs/deploy_advanced.md)。
 
@@ -19,8 +21,8 @@
 在 PowerShell 中执行，把示例仓库地址替换为实际地址：
 
 ```powershell
-git clone -b dev/term-map "<仓库地址>" sky-rag
-Set-Location sky-rag
+git clone -b dev/term-map "<仓库地址>" cc-rag
+Set-Location cc-rag
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
@@ -43,7 +45,7 @@ cmd /d /c start.bat
 ## 三、Linux
 
 ```bash
-git clone -b dev/term-map "<仓库地址>" sky-rag && cd sky-rag
+git clone -b dev/term-map "<仓库地址>" cc-rag && cd cc-rag
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 cp .env.example .env

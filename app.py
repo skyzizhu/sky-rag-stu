@@ -109,10 +109,11 @@ from src.sessions import (
     save_session,
 )  # noqa: E402
 from src.vector_store import VectorStoreError, get_vector_store  # noqa: E402
+from src.branding import PRODUCT_NAME  # noqa: E402
 from src.form_hint_i18n import apply_form_hint_language  # noqa: E402
 from src.sidebar_nav_expand import render_sidebar_nav_expander  # noqa: E402
 
-st.set_page_config(page_title="长城互联网 · 企业知识库 · 智能检索问答",
+st.set_page_config(page_title=f"{PRODUCT_NAME} · 长城互联网 · 企业知识库 · 智能检索问答",
                    page_icon="static/gw_logo.png", layout="wide")
 
 # 品牌logo：Streamlit 1.67 未启用 ./static 静态目录（/static/* 会回退 index.html），
@@ -1929,7 +1930,7 @@ def auth_gate() -> bool:
         f'<div style="text-align:center;margin:7vh 0 6px;">'
         f'<img src="{LOGO_DATA_URI}" alt="长城互联网" style="height:52px;margin-bottom:6px;">'
         f'<h1 style="margin:8px 0 4px;">{t("auth.title")}</h1>'
-        f'<div style="color:var(--text-muted)">{t("auth.subtitle")}</div></div>',
+        f'<div style="color:var(--text-muted)">{PRODUCT_NAME} · {t("auth.subtitle")}</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -2325,7 +2326,7 @@ def page_chat():
         st.markdown(
             f"""
             <div class="hero">
-              <h1>{t("chat.hero.title")}</h1>
+              <h1>{t("chat.hero.title")} · {PRODUCT_NAME}</h1>
               <p>{t("chat.hero.sub")}</p>
               {status_pills()}
             </div>
@@ -4249,7 +4250,7 @@ with st.sidebar:
             <div class="brand-block">
               <img class="brand-logo" src="{LOGO_DATA_URI}" alt="长城互联网">
               <div class="brand-name">长城互联网</div>
-              <div class="brand-slogan">{t("brand.slogan")}</div>
+              <div class="brand-slogan">{PRODUCT_NAME} · {t("brand.slogan")}</div>
             </div>
             """,
             unsafe_allow_html=True,

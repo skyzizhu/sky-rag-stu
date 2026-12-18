@@ -5,6 +5,7 @@ import os
 import sqlite3
 
 from src import i18n, mcp_capabilities as caps
+from src.branding import MCP_SERVER_NAME
 
 
 def label(key):
@@ -40,7 +41,7 @@ _LABELS = {
 
 def render(st, username):
     st.markdown(f'<div class="section-title">{label("title")}</div>', unsafe_allow_html=True)
-    st.caption(label("who"))
+    st.caption(f'`{MCP_SERVER_NAME}`  ·  {label("who")}')
     try:
         if not username:
             raise PermissionError

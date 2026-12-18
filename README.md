@@ -1,4 +1,4 @@
-# 🧠 企业知识库
+# cc-rag · 企业知识库
 
 > 可在企业内部部署的 RAG 知识库。员工可以用自然语言查询企业资料，获得带来源引用的回答。
 >
@@ -351,7 +351,7 @@ version: "1.0"
 ### 第 1 步：下载项目 + 创建虚拟环境
 
 ```bash
-cd sky-rag-stu
+cd cc-rag
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
@@ -562,14 +562,18 @@ python scripts/test_km_scenarios.py            # 知识库管理机制自动测�
 
 `knowledge_search` 普通检索从 `top_k=5`、约 4,000 tokens 起步。省略参数时，如果预算挡住了补齐明确缺项的候选，就用同一批已授权候选重新组装证据。目标卡片数最高 12，证据预算最高 8,000 tokens。新旧版本比较按侧检查事实，扩容时保留证据已足够的一侧。项目比较按项目分配预算，只给有被截断的相关候选、且缺少所问事实的项目补查。调用方可用 `top_k` 和 `max_evidence_tokens` 固定对应预算。`evidence_budget` 返回实际限额、返回量、正文 token 估算、截断原因和自动扩容情况。语义列举和文件盘点沿用各自的默认预算，长文档可用 `get_document` 按命中版本和章节读取。
 
+产品名为 `cc-rag`，MCP 服务名为 `cc-rag-mcp`。HTTP 和 stdio 均返回此服务名。远程接入时选择 Streamable HTTP，沿用管理员提供的 `/mcp` 地址和个人令牌。
+
+已有客户端可保留自定义别名。如需统一名称，请原位修改服务名并重连，检查按名称设置的工具授权。无需重复添加连接、迁移目录或重建索引。以下示例使用新安装目录，已有部署请填实际路径。
+
 **接入方式**（以 ZCode / Claude Desktop 为例，写入其 MCP 配置）：
 
 ```json
 {
   "mcpServers": {
-    "enterprise-knowledge-base": {
-      "command": "/Users/你的用户名/sky-rag-stu/.venv/bin/python",
-      "args": ["/Users/你的用户名/sky-rag-stu/src/mcp_server.py"]
+    "cc-rag-mcp": {
+      "command": "/Users/你的用户名/cc-rag/.venv/bin/python",
+      "args": ["/Users/你的用户名/cc-rag/src/mcp_server.py"]
     }
   }
 }
@@ -656,7 +660,7 @@ python eval_compare.py --eval-set eval_set_hard.json --save   # 难题考卷四�
 ## 七、目录结构（每个文件是干什么的）
 
 ```text
-sky-rag-stu/
+cc-rag/
 ├── knowledge/                 📁 你的知识文件放这里（按 work/learning/life/projects/reference/archive 分类）
 ├── storage/                   📁 本地运行数据（向量库数据、评测报告），已 gitignore
 │

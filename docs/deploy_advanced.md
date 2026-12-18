@@ -21,16 +21,16 @@
 以下为 systemd 单元的关键配置。`User` 换成实际运行用户；`WorkingDirectory` 和绝对路径都改为实际安装位置。各服务只启动一个实例。Ollama 如已由官方安装器托管，则沿用其单元并检查只绑定回环。
 
 ```ini
-# sky-rag-qdrant.service
+# cc-rag-qdrant.service
 [Unit]
-Description=Sky RAG - Qdrant
+Description=cc-rag - Qdrant
 After=network.target
 [Service]
 User=rag
-WorkingDirectory=/opt/sky-rag
-Environment=QDRANT__STORAGE__STORAGE_PATH=/opt/sky-rag/storage/qdrant_data
+WorkingDirectory=/opt/cc-rag
+Environment=QDRANT__STORAGE__STORAGE_PATH=/opt/cc-rag/storage/qdrant_data
 Environment=QDRANT__SERVICE__HOST=127.0.0.1
-ExecStart=/opt/sky-rag/tools/qdrant/qdrant
+ExecStart=/opt/cc-rag/tools/qdrant/qdrant
 Restart=on-failure
 [Install]
 WantedBy=multi-user.target
@@ -38,9 +38,9 @@ WantedBy=multi-user.target
 
 其他应用单元沿用 `User`、`WorkingDirectory`、`Restart` 和 `[Install]`，`After` 加上实际运行的 Qdrant/Ollama 单元。根据服务设置 `ExecStart`：
 
-- Admin：`/opt/sky-rag/.venv/bin/python -m uvicorn src.admin_app:app --host 0.0.0.0 --port 8700`
-- Web：`/opt/sky-rag/.venv/bin/python -m streamlit run app.py --server.headless true --server.port 8501`
-- MCP（可选）：`/opt/sky-rag/.venv/bin/python -m src.mcp_server`，另加 `Environment=MCP_TRANSPORT=streamable-http`
+- Admin：`/opt/cc-rag/.venv/bin/python -m uvicorn src.admin_app:app --host 0.0.0.0 --port 8700`
+- Web：`/opt/cc-rag/.venv/bin/python -m streamlit run app.py --server.headless true --server.port 8501`
+- MCP（可选）：`/opt/cc-rag/.venv/bin/python -m src.mcp_server`，另加 `Environment=MCP_TRANSPORT=streamable-http`
 
 执行 `systemctl daemon-reload` 后，用 `systemctl enable --now` 启用实际需要的单元。使用 systemd 时不要再混用后台脚本启停。
 

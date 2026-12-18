@@ -41,14 +41,16 @@ from starlette.routing import Match
 from src import auth_db, business_directions, admin_audit, ingest_audit, projects
 from src import term_map_store  # V3.9.2 术语映射（全员可查、授权可编）
 from src.term_map_store import TermMapConflict
+from src.branding import MCP_SERVER_NAME, PRODUCT_NAME
 from src.config import get_config
 from src.dashboard_stats import ingestion_statistics, knowledge_inventory, usage_statistics
 
-app = FastAPI(title="长城互联网 · RAG管理后台", docs_url=None, redoc_url=None)
+app = FastAPI(title=f"长城互联网 · {PRODUCT_NAME} 管理后台", docs_url=None, redoc_url=None)
 # V3.8 安全收紧：不再挂全局 CORS（原 allow_origin_regex=".*" + allow_credentials，
 # 等于允许任何来源带着管理员会话调用管理接口）。浏览器端唯一的跨域调用是登录门
 # iframe 对 /auth/ping 的探测，CORS 头只在该端点单独下发（见 api_ping）。
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "admin_templates"))
+templates.env.globals.update(product_name=PRODUCT_NAME, mcp_server_name=MCP_SERVER_NAME)
 # 品牌静态资源：前台 Streamlit 的 ./static 目录，后台同源挂载同一份（logo 等）。
 app.mount("/static", StaticFiles(directory=Path(__file__).parent.parent / "static"), name="static")
 
@@ -333,12 +335,12 @@ def api_overview_inventory(_: dict = Depends(require_admin_api)):
 
 # ---------------------------------------------------------------- JSON API：服务状态与控制
 _SERVICE_PROBES = [
-    ("front", "知识库前台（8501）", "http://127.0.0.1:8501"),
-    ("admin", "管理后台（8700）", "http://127.0.0.1:8700/admin/login"),
+    ("front", f"{PRODUCT_NAME} 知识库前台（8501）", "http://127.0.0.1:8501"),
+    ("admin", f"{PRODUCT_NAME} 管理后台（8700）", "http://127.0.0.1:8700/admin/login"),
     ("qdrant", "Qdrant 向量库（6333）", "http://127.0.0.1:6333"),
     ("ollama", "Ollama 向量化模型（11434）", "http://127.0.0.1:11434"),
     # MCP 不带 PAT 的 401 表示鉴权层在线，不等于检索依赖已全部就绪。
-    ("mcp", "MCP 知识服务（8760）", "http://127.0.0.1:8760/mcp"),
+    ("mcp", f"{MCP_SERVER_NAME} 知识服务（8760）", "http://127.0.0.1:8760/mcp"),
 ]
 
 
@@ -656,7 +658,7 @@ def api_data_export(_: dict = Depends(require_admin_api)):
     """下载包含全部 SQLite 对象与数据的一致性快照，传输结束删除本次临时副本。"""
     export_dir = auth_db.DB_PATH.parent / 'exports'
     export_dir.mkdir(parents=True, exist_ok=True)
-    handle, filename = tempfile.mkstemp(prefix='sky_rag_backup_', suffix='.db', dir=export_dir)
+    handle, filename = tempfile.mkstemp(prefix=f'{PRODUCT_NAME}_backup_', suffix='.db', dir=export_dir)
     os.close(handle)
     target = Path(filename)
     try:

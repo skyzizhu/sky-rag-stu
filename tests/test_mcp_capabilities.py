@@ -205,6 +205,7 @@ class PolicyTests(TempAuthDB):
             response = rpc(token, None, "initialize", {
                 "protocolVersion": version, "clientInfo": {"name": "test", "version": "1.0"}, "capabilities": {}})
             self.assertEqual(response.status_code, 200)
+            self.assertEqual(result(response)["serverInfo"]["name"], "cc-rag-mcp")
             sid = response.headers["mcp-session-id"]
             self.assertEqual(rpc(token, sid, "notifications/initialized").status_code, 202)
             return sid
