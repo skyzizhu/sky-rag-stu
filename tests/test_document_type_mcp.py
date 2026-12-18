@@ -81,11 +81,11 @@ class DocumentTypeMcpTests(IngestHarness):
         invalid = (1, [], {}, True, "类" * 81, "需求\n文档", "\tall", "__unclassified__\n",
                    "文档\x00", "文档\u200b")
         implementations = [
-            (ms._tool_knowledge_search_impl, ("q",)),
-            (ms._tool_knowledge_qa_impl, ("q",)),
-            (ms._tool_knowledge_digest_impl, ("q",)),
-            (ms._tool_get_document_impl, (["doc"],)),
-            (ms._tool_list_documents_impl, ()),
+            (ms._tool_cc_knowledge_search_impl, ("q",)),
+            (ms._tool_cc_knowledge_qa_impl, ("q",)),
+            (ms._tool_cc_knowledge_digest_impl, ("q",)),
+            (ms._tool_cc_get_document_impl, (["doc"],)),
+            (ms._tool_cc_list_documents_impl, ()),
         ]
         with mock.patch("src.pipeline.answer_question") as answer, \
              mock.patch.object(self.store, "get_all_cards") as cards, \
@@ -188,9 +188,9 @@ class DocumentTypeMcpTests(IngestHarness):
                                    filters=kwargs["filters"], evidence_meta={}, enumerated_items=[])
 
         implementations = [
-            (ms._tool_knowledge_search_impl, (" q ", 5, "learning", "active", self.ctx), "matches"),
-            (ms._tool_knowledge_qa_impl, (" q ", 5, "learning", "active", [], self.ctx), "sources"),
-            (ms._tool_knowledge_digest_impl, (" q ", "learning", "active", 10, self.ctx), "sources"),
+            (ms._tool_cc_knowledge_search_impl, (" q ", 5, "learning", "active", self.ctx), "matches"),
+            (ms._tool_cc_knowledge_qa_impl, (" q ", 5, "learning", "active", [], self.ctx), "sources"),
+            (ms._tool_cc_knowledge_digest_impl, (" q ", "learning", "active", 10, self.ctx), "sources"),
         ]
         with mock.patch("src.pipeline.answer_question", side_effect=answer_result) as answer:
             for impl, args, key in implementations:
@@ -209,7 +209,7 @@ class DocumentTypeMcpTests(IngestHarness):
         self.seed_cards()
         for mode in ("fragments", "full"):
             with self.subTest(mode=mode):
-                result = json.loads(ms._tool_get_document_impl(
+                result = json.loads(ms._tool_cc_get_document_impl(
                     ["first", "second", "hidden", "expired"], 1, 5, mode, None, self.ctx,
                     doc_type="一期方案"))
                 self.assertEqual(result["document_id"], "first")
@@ -217,14 +217,14 @@ class DocumentTypeMcpTests(IngestHarness):
                 self.assertNotIn("category", result)
                 self.assertEqual(set(result["not_found"]), {"second", "hidden", "expired"})
                 self.identity.assert_called_with(self.ctx)
-        result = json.loads(ms._tool_get_document_impl(
+        result = json.loads(ms._tool_cc_get_document_impl(
             ["missing", "null", "empty", "first", "hidden_empty", "expired_empty"],
             doc_type="__unclassified__"))
         self.assertEqual({d["document_id"] for d in result["documents"]}, {"missing", "null", "empty"})
         self.assertTrue(all(d["doc_type"] == "" for d in result["documents"]))
         for label in (None, "", "all"):
             with self.subTest(label=label):
-                result = json.loads(ms._tool_get_document_impl(
+                result = json.loads(ms._tool_cc_get_document_impl(
                     ["first", "second", "hidden", "expired"], doc_type=label))
                 self.assertEqual({d["document_id"] for d in result["documents"]}, {"first", "second"})
 
@@ -234,7 +234,7 @@ class DocumentTypeMcpTests(IngestHarness):
                                 ("Plan", {"upper"}), ("plan", {"lower"}),
                                 ("__unclassified__", {"missing", "null", "empty"})):
             with self.subTest(label=label):
-                response = json.loads(ms._tool_list_documents_impl(
+                response = json.loads(ms._tool_cc_list_documents_impl(
                     "learning", "active", self.ctx, doc_type=label))
                 self.assertEqual({d["document_id"] for d in response["documents"]}, expected)
                 self.assertTrue(all("doc_type" in d for d in response["documents"]))
@@ -244,19 +244,19 @@ class DocumentTypeMcpTests(IngestHarness):
                 for key, extra in (("missing", {}), ("null", {"doc_type": None}),
                                    ("empty", {"doc_type": ""}), ("concrete", {"doc_type": "需求文档"}))]
         with mock.patch.object(self.store, "list_documents", return_value=rows):
-            response = json.loads(ms._tool_list_documents_impl(doc_type="__unclassified__"))
+            response = json.loads(ms._tool_cc_list_documents_impl(doc_type="__unclassified__"))
             self.assertEqual({d["document_id"] for d in response["documents"]},
                              {"missing", "null", "empty"})
             for label in (None, "", "all"):
-                self.assertEqual(json.loads(ms._tool_list_documents_impl(doc_type=label))["total"], 4)
+                self.assertEqual(json.loads(ms._tool_cc_list_documents_impl(doc_type=label))["total"], 4)
 
     def test_public_impl_signatures_and_keyword_forwarding_preserve_ctx_positions(self):
         cases = [
-            ("knowledge_search", ("q", 3, "learning", "active", self.ctx)),
-            ("knowledge_qa", ("q", 3, "learning", "active", [], self.ctx)),
-            ("knowledge_digest", ("q", "learning", "active", 4, self.ctx)),
-            ("get_document", (["doc"], 2, 7, "full", "章节", self.ctx)),
-            ("list_documents", ("learning", "active", self.ctx)),
+            ("cc_knowledge_search", ("q", 3, "learning", "active", self.ctx)),
+            ("cc_knowledge_qa", ("q", 3, "learning", "active", [], self.ctx)),
+            ("cc_knowledge_digest", ("q", "learning", "active", 4, self.ctx)),
+            ("cc_get_document", (["doc"], 2, 7, "full", "章节", self.ctx)),
+            ("cc_list_documents", ("learning", "active", self.ctx)),
         ]
         for name, args in cases:
             public = getattr(ms, name)
@@ -281,11 +281,11 @@ class DocumentTypeMcpTests(IngestHarness):
                  mock.patch.object(ms.anyio.to_thread, "run_sync", new=run_inline):
                 # Drive the mocked wrapper directly; no Windows asyncio socketpair required.
                 extra_defaults, extra_values = {
-                    "knowledge_search": ({"history": None, "max_evidence_tokens": None},
+                    "cc_knowledge_search": ({"history": None, "max_evidence_tokens": None},
                                          {"history": [{"role": "user", "content": "查示例项目"}],
                                           "max_evidence_tokens": 8000}),
-                    "get_document": ({"version": None, "status": None}, {"version": "1.0", "status": "expired"}),
-                    "list_documents": ({"page": 1, "page_size": 100}, {"page": 2, "page_size": 4}),
+                    "cc_get_document": ({"version": None, "status": None}, {"version": "1.0", "status": "expired"}),
+                    "cc_list_documents": ({"page": 1, "page_size": 100}, {"page": 2, "page_size": 4}),
                 }.get(name, ({}, {}))
                 for kwargs, forwarded in (
                     ({}, extra_defaults),
@@ -308,14 +308,14 @@ class DocumentTypeMcpTests(IngestHarness):
     def test_sdk_public_schema_has_optional_doc_type_and_hides_ctx(self):
         from mcp.server.fastmcp.tools.base import Tool
 
-        for name in ("knowledge_search", "knowledge_qa", "knowledge_digest", "get_document", "list_documents"):
+        for name in ("cc_knowledge_search", "cc_knowledge_qa", "cc_knowledge_digest", "cc_get_document", "cc_list_documents"):
             with self.subTest(tool=name):
                 tool = Tool.from_function(getattr(ms, name))
                 properties = tool.parameters["properties"]
                 self.assertIn("doc_type", properties)
                 self.assertNotIn("doc_type", tool.parameters.get("required", []))
                 self.assertNotIn("ctx", properties)
-                self.assertEqual("max_evidence_tokens" in properties, name == "knowledge_search")
+                self.assertEqual("max_evidence_tokens" in properties, name == "cc_knowledge_search")
                 self.assertNotIn("max_evidence_tokens", tool.parameters.get("required", []))
                 for key in ("project", "business_direction"):
                     self.assertIn(key, properties)

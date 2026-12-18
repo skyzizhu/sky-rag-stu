@@ -175,10 +175,10 @@ class DocumentDepartmentTests(IngestHarness):
         self.assertEqual({c['payload']['source'] for c in cards}, {'blank.md'})
         with mock.patch.object(ms, '_identity_from_ctx', return_value=(['hr'], 'tester', {})), \
              mock.patch('src.auth_db.log_doc_access'):
-            listing = json.loads(ms._tool_list_documents_impl(department='研发部'))
+            listing = json.loads(ms._tool_cc_list_documents_impl(department='研发部'))
             self.assertEqual([d['department'] for d in listing['documents']], ['研发部'])
             doc_id = self.current(named)['document_id']
-            read = json.loads(ms._tool_get_document_impl([doc_id], department='研发部'))
+            read = json.loads(ms._tool_cc_get_document_impl([doc_id], department='研发部'))
             self.assertEqual(read['department'], '研发部')
         ids = [c['id'] for c in self.store.get_all_cards({'source': 'blank.md'})]
         self.store.client.delete_payload(collection_name=self.cfg.qdrant_collection, keys=['department'], points=ids)
@@ -187,11 +187,11 @@ class DocumentDepartmentTests(IngestHarness):
 
     def test_mcp_schema_and_keyword_forwarding(self):
         from mcp.server.fastmcp.tools.base import Tool
-        for name, args in [('knowledge_search', ('q', 3, None, None, None)),
-                           ('knowledge_qa', ('q', 3, None, None, [], None)),
-                           ('knowledge_digest', ('q', None, None, 5, None)),
-                           ('get_document', (['id'], 1, 5, 'fragments', None, None)),
-                           ('list_documents', (None, 'active', None))]:
+        for name, args in [('cc_knowledge_search', ('q', 3, None, None, None)),
+                           ('cc_knowledge_qa', ('q', 3, None, None, [], None)),
+                           ('cc_knowledge_digest', ('q', None, None, 5, None)),
+                           ('cc_get_document', (['id'], 1, 5, 'fragments', None, None)),
+                           ('cc_list_documents', (None, 'active', None))]:
             public = getattr(ms, name)
             self.assertEqual(inspect.signature(public).parameters['department'].kind, inspect.Parameter.KEYWORD_ONLY)
             schema = Tool.from_function(public, context_kwarg='ctx').parameters
@@ -208,9 +208,9 @@ class DocumentDepartmentTests(IngestHarness):
                 finally:
                     coroutine.close()
                 extra_defaults = {
-                    'knowledge_search': {'history': None, 'max_evidence_tokens': None},
-                    'get_document': {'version': None, 'status': None},
-                    'list_documents': {'page': 1, 'page_size': 100},
+                    'cc_knowledge_search': {'history': None, 'max_evidence_tokens': None},
+                    'cc_get_document': {'version': None, 'status': None},
+                    'cc_list_documents': {'page': 1, 'page_size': 100},
                 }.get(name, {})
                 called.assert_called_once_with(*args, doc_type=None, department='研发部',
                                                project=None, business_direction=None, **extra_defaults)

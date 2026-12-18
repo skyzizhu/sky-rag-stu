@@ -124,20 +124,20 @@ class DocumentProjectTests(IngestHarness):
 
         with mock.patch.object(mcp_server, "_identity_from_ctx",
                                return_value=(["hr"], "tester", {"department": "hr"})):
-            listing = json.loads(mcp_server._tool_list_documents_impl(business_direction="dikongjingji"))
+            listing = json.loads(mcp_server._tool_cc_list_documents_impl(business_direction="dikongjingji"))
             self.assertEqual({d["source"] for d in listing["documents"]}, {"own.md", "other.md"})
-            exact = json.loads(mcp_server._tool_list_documents_impl(
+            exact = json.loads(mcp_server._tool_cc_list_documents_impl(
                 project="低空监管平台", business_direction=self.direction,
                 doc_type="技术方案", department="研发部"))
             self.assertEqual([d["project_id"] for d in exact["documents"]], [self.project_id])
             self.assertEqual(exact["documents"][0]["path"], self.rel(own))
             doc_id = exact["documents"][0]["document_id"]
-            fragments = json.loads(mcp_server._tool_get_document_impl([doc_id], project=self.project_id))
+            fragments = json.loads(mcp_server._tool_cc_get_document_impl([doc_id], project=self.project_id))
             self.assertEqual(fragments["project_id"], self.project_id)
             self.assertEqual(fragments["path"], self.rel(own))
-            self.assertEqual(json.loads(mcp_server._tool_get_document_impl(
+            self.assertEqual(json.loads(mcp_server._tool_cc_get_document_impl(
                 [doc_id], project=other_project))["not_found"], [doc_id])
-            matches = json.loads(mcp_server._tool_knowledge_search_impl(
+            matches = json.loads(mcp_server._tool_cc_knowledge_search_impl(
                 "验收要求", project=self.project_id))["matches"]
             self.assertEqual({d["source"] for d in matches}, {"own.md"})
             self.assertTrue(all(d["project_id"] == self.project_id for d in matches))
@@ -145,9 +145,9 @@ class DocumentProjectTests(IngestHarness):
             moved = business_directions.create_direction("交付保障")["id"]
             projects.save_project(projects.ProjectFields("低空监管平台", moved, None, [], ""),
                                   project_id=self.project_id, revision=self.project["revision"])
-            after = json.loads(mcp_server._tool_list_documents_impl(business_direction=moved))
+            after = json.loads(mcp_server._tool_cc_list_documents_impl(business_direction=moved))
             self.assertEqual([d["source"] for d in after["documents"]], ["own.md"])
-            old_scope = json.loads(mcp_server._tool_list_documents_impl(
+            old_scope = json.loads(mcp_server._tool_cc_list_documents_impl(
                 project=self.project_id, business_direction=self.direction))
             self.assertEqual(old_scope["documents"], [])
 
@@ -174,7 +174,7 @@ class DocumentProjectTests(IngestHarness):
         self.assertIn(unassigned_path, self.ledger())
         for department, expected_count in (("hr", 2), ("finance", 0)):
             with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=([department], "tester", {})):
-                unassigned_listing = json.loads(mcp_server._tool_list_documents_impl(domain="learning"))
+                unassigned_listing = json.loads(mcp_server._tool_cc_list_documents_impl(domain="learning"))
                 self.assertEqual(len(unassigned_listing["documents"]), expected_count)
 
     def test_mcp_distinguishes_invalid_and_empty_scopes_and_skips_generation(self):
@@ -186,10 +186,10 @@ class DocumentProjectTests(IngestHarness):
             mock.patch("src.pipeline.answer_question") as answer,
         ):
             for tool, args, result_key in (
-                (mcp_server._tool_knowledge_search_impl, ("验收要求",), "matches"),
-                (mcp_server._tool_knowledge_qa_impl, ("验收要求",), "sources"),
-                (mcp_server._tool_knowledge_digest_impl, ("验收要求",), "sources"),
-                (mcp_server._tool_list_documents_impl, (), "documents"),
+                (mcp_server._tool_cc_knowledge_search_impl, ("验收要求",), "matches"),
+                (mcp_server._tool_cc_knowledge_qa_impl, ("验收要求",), "sources"),
+                (mcp_server._tool_cc_knowledge_digest_impl, ("验收要求",), "sources"),
+                (mcp_server._tool_cc_list_documents_impl, (), "documents"),
             ):
                 with self.subTest(tool=tool.__name__):
                     result = json.loads(tool(*args, business_direction=empty))
@@ -198,7 +198,7 @@ class DocumentProjectTests(IngestHarness):
                     self.assertIn("error", json.loads(tool(*args, project="不存在的项目")))
             answer.assert_not_called()
             answer.return_value = QAResult("验收要求", "已找到", [], "", [])
-            for tool in (mcp_server._tool_knowledge_qa_impl, mcp_server._tool_knowledge_digest_impl):
+            for tool in (mcp_server._tool_cc_knowledge_qa_impl, mcp_server._tool_cc_knowledge_digest_impl):
                 tool("验收要求", business_direction=self.direction, department="研发部")
                 self.assertEqual(answer.call_args.kwargs["filters"],
                                  {"department": "研发部", "project_id": [self.project_id]})

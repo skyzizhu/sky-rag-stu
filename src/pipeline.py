@@ -1357,7 +1357,7 @@ def query_evidence(
 ) -> tuple[QAResult, dict]:
     """Evidence 统一查询入口（V3.9）：检索半程（意图→检索→融合→筛选→组装）。
 
-    Web 答案模式（answer_stream）与 MCP 证据模式（knowledge_search）共用本函数，
+    Web 答案模式（answer_stream）与 MCP 证据模式（cc_knowledge_search）共用本函数，
     保证两个出口的检索规则永远一致。返回 QAResult（retrieved=入选卡片、sources=含相邻
     补全的最终条目、trace=检索半程全部节点、elapsed、usage）+ evidence_meta（coverage
     语义查询粗判定：not_found/partial/unknown；精确目录完整扫描且完整展示才签 complete）。
@@ -2782,7 +2782,7 @@ def answer_stream(
         ))
 
     # V3.9 Evidence 统一查询入口：检索半程（意图→检索→融合→筛选→组装）抽为独立函数，
-    # Web 答案模式与 MCP 证据模式（knowledge_search）共用同一套检索规则
+    # Web 答案模式与 MCP 证据模式（cc_knowledge_search）共用同一套检索规则
     result, evidence_meta = query_evidence(
         question=question, top_k=top_k, filters=filters,
         use_query_understanding=use_query_understanding, use_hybrid=use_hybrid,

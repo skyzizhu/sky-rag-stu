@@ -14,7 +14,7 @@ _MCP_PARAMS = {
         "params.mcp_evidence_tokens_default.note": "调用方省略 max_evidence_tokens 时，普通检索的估算资料预算",
         "params.mcp_evidence_tokens_max.label": "自动扩容与显式证据预算上限（tokens）",
         "params.mcp_evidence_tokens_max.note": "调用方可通过 max_evidence_tokens 调整语义检索的资料预算，项目比较按项目分配",
-        "params.mcp.caption": "适用于 MCP knowledge_search。省略预算时，语义列举和文件清单使用下方的列举与目录预算。",
+        "params.mcp.caption": "适用于 MCP cc_knowledge_search。省略预算时，语义列举和文件清单使用下方的列举与目录预算。",
     },
     "zh-TW": {
         "params.group.mcp": "MCP 檢索參數",
@@ -26,7 +26,7 @@ _MCP_PARAMS = {
         "params.mcp_evidence_tokens_default.note": "呼叫端省略 max_evidence_tokens 時，一般檢索的估算資料預算",
         "params.mcp_evidence_tokens_max.label": "自動擴容與明確指定的證據預算上限（tokens）",
         "params.mcp_evidence_tokens_max.note": "呼叫端可透過 max_evidence_tokens 調整語意檢索的資料預算，專案比較按專案分配",
-        "params.mcp.caption": "適用於 MCP knowledge_search。省略預算時，語意列舉和檔案清單使用下方的列舉與目錄預算。",
+        "params.mcp.caption": "適用於 MCP cc_knowledge_search。省略預算時，語意列舉和檔案清單使用下方的列舉與目錄預算。",
     },
     "en": {
         "params.group.mcp": "MCP search parameters",
@@ -38,7 +38,7 @@ _MCP_PARAMS = {
         "params.mcp_evidence_tokens_default.note": "Estimated evidence budget for ordinary searches when the caller omits max_evidence_tokens",
         "params.mcp_evidence_tokens_max.label": "Maximum automatic or explicit evidence budget (tokens)",
         "params.mcp_evidence_tokens_max.note": "Callers can set max_evidence_tokens for semantic searches. Project comparisons divide the budget across projects.",
-        "params.mcp.caption": "Applies to MCP knowledge_search. When no budget is specified, semantic enumeration and file listings use their respective budgets below.",
+        "params.mcp.caption": "Applies to MCP cc_knowledge_search. When no budget is specified, semantic enumeration and file listings use their respective budgets below.",
     },
     "ja": {
         "params.group.mcp": "MCP 検索パラメータ",
@@ -50,7 +50,7 @@ _MCP_PARAMS = {
         "params.mcp_evidence_tokens_default.note": "呼び出し元が max_evidence_tokens を省略した場合の通常検索の資料予算（推定）",
         "params.mcp_evidence_tokens_max.label": "自動拡張・明示指定時の資料予算上限（トークン）",
         "params.mcp_evidence_tokens_max.note": "max_evidence_tokens で意味検索の資料予算を指定します。プロジェクト比較ではプロジェクトごとに配分されます。",
-        "params.mcp.caption": "MCP の knowledge_search に適用されます。予算を省略すると、意味的な列挙とファイル一覧には下記の各予算が適用されます。",
+        "params.mcp.caption": "MCP の cc_knowledge_search に適用されます。予算を省略すると、意味的な列挙とファイル一覧には下記の各予算が適用されます。",
     },
 }
 

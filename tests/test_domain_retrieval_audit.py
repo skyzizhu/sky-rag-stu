@@ -143,7 +143,7 @@ class CrossProcessCacheTests(_RetrievalCase):
             llm.return_value.chat_stream.side_effect = lambda *a, **kw: iter(["有权查看的资料"])
             self.assertTrue(answer().sources)
             self.assertTrue(answer().cache_hit)
-            self.assertTrue(json.loads(mcp_server._tool_knowledge_search_impl(question))["matches"])
+            self.assertTrue(json.loads(mcp_server._tool_cc_knowledge_search_impl(question))["matches"])
             self.assertTrue(keyword_search.bm25_search(question, 1, store=self.store, filters=scoped))
 
             before = auth_db.retrieval_acl_revision()
@@ -156,7 +156,7 @@ class CrossProcessCacheTests(_RetrievalCase):
             denied = answer()
             self.assertFalse(denied.cache_hit)
             self.assertFalse(denied.sources)
-            self.assertFalse(json.loads(mcp_server._tool_knowledge_search_impl(question))["matches"])
+            self.assertFalse(json.loads(mcp_server._tool_cc_knowledge_search_impl(question))["matches"])
             self.assertEqual(llm.return_value.chat_stream.call_count, 1)
 
     def test_keyword_cache_notices_payload_change_by_another_process(self):
@@ -265,18 +265,18 @@ class McpDomainParameterTests(_RetrievalCase):
     def test_unknown_domain_returns_explicit_error_not_empty_result(self):
         from src import mcp_server
 
-        out = json.loads(mcp_server._tool_knowledge_search_impl("报销流程", domain="不存在的知识板块"))
+        out = json.loads(mcp_server._tool_cc_knowledge_search_impl("报销流程", domain="不存在的知识板块"))
         self.assertNotIn("matches", out)
         self.assertIn("不存在的知识板块", out["error"])
         self.assertIn("finance", out["error"])  # 带上可用编号，Agent 能自行纠正
-        out = json.loads(mcp_server._tool_knowledge_qa_impl("报销流程", domain="不存在的知识板块"))
+        out = json.loads(mcp_server._tool_cc_knowledge_qa_impl("报销流程", domain="不存在的知识板块"))
         self.assertIn("finance", out["error"])
 
     def test_search_by_display_name_finds_the_document(self):
         from src import mcp_server
 
         with mock.patch.object(mcp_server, "_log_qa"):  # 不写真实 RAG 日志
-            out = json.loads(mcp_server._tool_knowledge_search_impl("报销流程", domain="财务"))
+            out = json.loads(mcp_server._tool_cc_knowledge_search_impl("报销流程", domain="财务"))
         self.assertEqual([m["source"] for m in out["matches"]], ["a.md"])
 
 

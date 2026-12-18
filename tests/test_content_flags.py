@@ -144,7 +144,7 @@ class ContentFlagToolTests(unittest.TestCase):
         self.doc_id = self.harness.store.list_documents({"source": "访客办法.md"})[0]["document_id"]
 
     def test_search_matches_carry_flags(self):
-        payload = json.loads(mcp_server._tool_knowledge_search_impl(
+        payload = json.loads(mcp_server._tool_cc_knowledge_search_impl(
             "访客来访预约申请提前多久提交", ctx=None))
         by_source = {m["source"]: m for m in payload["matches"]}
         self.assertIn("访客办法.md", by_source)
@@ -154,11 +154,11 @@ class ContentFlagToolTests(unittest.TestCase):
             self.assertEqual(by_source["差旅办法.md"]["content_flags"], [])
 
     def test_get_document_fragments_and_full_text_carry_flags(self):
-        fragments = json.loads(mcp_server._tool_get_document_impl([self.doc_id], ctx=None))
+        fragments = json.loads(mcp_server._tool_cc_get_document_impl([self.doc_id], ctx=None))
         trap_frag = [f for f in fragments["fragments"] if f["content_flags"]]
         self.assertTrue(trap_frag, "含陷阱的片段应带 content_flags")
         self.assertIn(KIND_PROMPT_DISCLOSURE, [f["kind"] for f in trap_frag[0]["content_flags"]])
-        full = json.loads(mcp_server._tool_get_document_impl([self.doc_id], mode="full", ctx=None))
+        full = json.loads(mcp_server._tool_cc_get_document_impl([self.doc_id], mode="full", ctx=None))
         self.assertIn(KIND_ROLE_MARKER, [f["kind"] for f in full["content_flags"]])
 
     def test_qa_and_digest_sources_carry_flags(self):
@@ -168,8 +168,8 @@ class ContentFlagToolTests(unittest.TestCase):
 
         with mock.patch("src.pipeline.get_llm_client",
                         return_value=SimpleNamespace(chat_stream=generate)):
-            qa = json.loads(mcp_server._tool_knowledge_qa_impl("访客预约申请需要提前多久？", 3, ctx=None))
-            digest = json.loads(mcp_server._tool_knowledge_digest_impl("访客预约申请", ctx=None, top_k=3))
+            qa = json.loads(mcp_server._tool_cc_knowledge_qa_impl("访客预约申请需要提前多久？", 3, ctx=None))
+            digest = json.loads(mcp_server._tool_cc_knowledge_digest_impl("访客预约申请", ctx=None, top_k=3))
         self.assertTrue(qa["sources"])
         self.assertTrue(all("content_flags" in source for source in qa["sources"]))
         self.assertTrue(all("content_flags" in source for source in digest["sources"]))

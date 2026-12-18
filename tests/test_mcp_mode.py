@@ -1,8 +1,8 @@
 """MCP 双模配置（V3.9）：MCP_MODE 决定本服务暴露哪些工具。
 
-- query（默认）= 仅查询模式：只暴露 knowledge_search / knowledge_status——
+- query（默认）= 仅查询模式：只暴露 cc_knowledge_search / cc_status——
   检索+筛选（四道检查）由 RAG 完成，拼装回答归调用方 Agent；
-- answer = 独立回答模式：暴露 knowledge_qa / knowledge_digest / knowledge_status；
+- answer = 独立回答模式：暴露 cc_knowledge_qa / cc_knowledge_digest / cc_status；
 - 非法值回退 query。
 """
 
@@ -37,22 +37,22 @@ class McpModeTests(unittest.TestCase):
         ms = self._load(None)
         self.assertEqual(ms.MCP_MODE, "query")
         self.assertEqual(sorted(ms.REGISTERED_TOOLS),
-                         ["get_document", "knowledge_search", "knowledge_status",
-                          "list_documents"])
+                         ["cc_get_document", "cc_knowledge_search", "cc_list_documents",
+                          "cc_status"])
 
     def test_answer_mode_registers_qa_tools(self):
         ms = self._load("answer")
         self.assertEqual(ms.MCP_MODE, "answer")
         self.assertEqual(sorted(ms.REGISTERED_TOOLS),
-                         ["get_document", "knowledge_digest", "knowledge_qa",
-                          "knowledge_status", "list_documents"])
+                         ["cc_get_document", "cc_knowledge_digest", "cc_knowledge_qa",
+                          "cc_list_documents", "cc_status"])
 
     def test_invalid_mode_falls_back_to_query(self):
         ms = self._load("Nonsense")
         self.assertEqual(ms.MCP_MODE, "query")
         self.assertEqual(sorted(ms.REGISTERED_TOOLS),
-                         ["get_document", "knowledge_search", "knowledge_status",
-                          "list_documents"])
+                         ["cc_get_document", "cc_knowledge_search", "cc_list_documents",
+                          "cc_status"])
 
 
 if __name__ == "__main__":

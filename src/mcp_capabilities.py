@@ -10,10 +10,10 @@ import os
 from src import auth_db
 
 MODE_TOOLS = {
-    "query": ("knowledge_search", "knowledge_status", "get_document", "list_documents"),
-    "answer": ("knowledge_qa", "knowledge_digest", "knowledge_status", "get_document", "list_documents"),
+    "query": ("cc_knowledge_search", "cc_status", "cc_get_document", "cc_list_documents"),
+    "answer": ("cc_knowledge_qa", "cc_knowledge_digest", "cc_status", "cc_get_document", "cc_list_documents"),
 }
-DOCUMENTS = frozenset({"list_documents", "get_document"})
+DOCUMENTS = frozenset({"cc_list_documents", "cc_get_document"})
 TOOLS = tuple(dict.fromkeys(name for tools in MODE_TOOLS.values() for name in tools))
 ALL = frozenset(TOOLS)
 DEFAULT_PRESET = "knowledge"
@@ -30,13 +30,26 @@ def configured_mode():
 
 def catalog_allowed():
     tools = active_tools.get()
-    return tools is None or "list_documents" in tools
+    return tools is None or "cc_list_documents" in tools
 
 
 def checked(names):
     if not isinstance(names, (list, tuple)) or not all(isinstance(n, str) and n in ALL for n in names):
         raise ValueError("Invalid MCP tool selection")
     return frozenset(names)
+
+
+# 2026-12-18 工具更名（cc_ 前缀，根治与客户端内置工具的同名冲突）：
+# 存量策略/偏好里存的还是旧名，读取时映射为新名（幂等；新名原样通过）。
+_RENAMED_TOOLS = {"knowledge_search": "cc_knowledge_search", "knowledge_qa": "cc_knowledge_qa",
+                  "knowledge_digest": "cc_knowledge_digest", "knowledge_status": "cc_status",
+                  "get_document": "cc_get_document", "list_documents": "cc_list_documents"}
+
+
+def _migrated(names):
+    if not isinstance(names, list):
+        return names
+    return list(dict.fromkeys(_RENAMED_TOOLS.get(n, n) for n in names))
 
 
 @dataclass(frozen=True)
@@ -74,9 +87,9 @@ def _policy(conn, username):
     """, (username,)).fetchone()
     if username is not None and row["id"] is None:
         raise PermissionError("Invalid MCP account")
-    return Policy(checked(json.loads(row["allowed"])) if row["allowed"] is not None else ALL,
+    return Policy(checked(_migrated(json.loads(row["allowed"]))) if row["allowed"] is not None else ALL,
                   row["default_preset"] or DEFAULT_PRESET, row["preset"] or "inherit",
-                  checked(json.loads(row["enabled"])) if row["enabled"] is not None else frozenset(),
+                  checked(_migrated(json.loads(row["enabled"]))) if row["enabled"] is not None else frozenset(),
                   owner_id=row["id"])
 
 

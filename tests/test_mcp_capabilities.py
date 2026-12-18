@@ -81,12 +81,12 @@ def _in_process_client(app):
 class PolicyTests(TempAuthDB):
     def test_first_save_on_older_db_preserves_policy_and_employee(self):
         employee = self.make_employee()
-        caps.set_limits(["knowledge_search"], "full")
+        caps.set_limits(["cc_knowledge_search"], "full")
         with auth_db._connect() as conn:
             conn.execute("DROP TABLE mcp_preferences")
-        caps.save("alice", "custom", ["knowledge_search"])
-        self.assertEqual(caps.read("alice").selection(), {"knowledge_search"})
-        self.assertEqual(caps.read().allowed, {"knowledge_search"})
+        caps.save("alice", "custom", ["cc_knowledge_search"])
+        self.assertEqual(caps.read("alice").selection(), {"cc_knowledge_search"})
+        self.assertEqual(caps.read().allowed, {"cc_knowledge_search"})
         self.assertEqual(auth_db.get_user("alice")["id"], employee["id"])
         auth_db.init_db()
         self.assertEqual(caps.read("alice").preset, "custom")
@@ -113,14 +113,14 @@ class PolicyTests(TempAuthDB):
                 self.assertEqual(caps.read(), caps.Policy())
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            first = pool.submit(exercise, "alice", "knowledge_status")
-            second = pool.submit(exercise, "bob", "get_document")
+            first = pool.submit(exercise, "alice", "cc_status")
+            second = pool.submit(exercise, "bob", "cc_get_document")
             first.result()
             second.result()
         caps.save("alice", "inherit")
         caps.set_limits(sorted(caps.ALL), "full")
         self.assertEqual(caps.read("alice").selection(), caps.ALL)
-        self.assertEqual(caps.read("bob").selection(), {"get_document"})
+        self.assertEqual(caps.read("bob").selection(), {"cc_get_document"})
         self.assertEqual(caps.read("carol").selection(), caps.ALL - caps.DOCUMENTS)
 
     def test_snapshot_cannot_be_reused_after_account_or_policy_change(self):
@@ -188,7 +188,7 @@ class PolicyTests(TempAuthDB):
         first, second = [auth_db.create_token(a["id"]) for _ in range(2)]
         other = auth_db.create_token(b["id"])
         caps.save("alice", "full")
-        caps.save("bob", "custom", ["knowledge_status"])
+        caps.save("bob", "custom", ["cc_status"])
         ids = count(1)
         version = "2025-06-18"
 
@@ -222,7 +222,7 @@ class PolicyTests(TempAuthDB):
               _in_process_client(ms._TokenAuthMiddleware(ms.mcp.streamable_http_app())) as client):
             left, right = start(first), start(other)
             self.assertEqual(names(first, left), set(ms.REGISTERED_TOOLS))
-            self.assertEqual(names(other, right), {"knowledge_status"})
+            self.assertEqual(names(other, right), {"cc_status"})
             self.assertEqual(rpc(other, left, "tools/list").status_code, 404)
             self.assertEqual(rpc(first, right, "tools/list").status_code, 404)
             denied = client.delete("/mcp", headers={"Authorization": "Bearer " + other, "Mcp-Session-Id": left,
@@ -232,12 +232,12 @@ class PolicyTests(TempAuthDB):
             self.assertEqual(names(second, left), set())
             self.assertEqual(names(first, left), set())
             self.assertTrue(result(rpc(first, left, "tools/call",
-                                       {"name": "knowledge_status", "arguments": {}}))["isError"])
-            self.assertEqual(names(other, right), {"knowledge_status"})
+                                       {"name": "cc_status", "arguments": {}}))["isError"])
+            self.assertEqual(names(other, right), {"cc_status"})
             auth_db.revoke_token(first[:16])
             self.assertEqual(rpc(first, left, "tools/list").status_code, 401)
             self.assertEqual(names(second, left), set())
-            self.assertEqual(names(other, right), {"knowledge_status"})
+            self.assertEqual(names(other, right), {"cc_status"})
 
     def test_overlapping_calls_keep_their_own_tool_sets(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -249,8 +249,8 @@ class PolicyTests(TempAuthDB):
         bob = self.make_employee("bob")
         first, second = [auth_db.create_token(alice["id"]) for _ in range(2)]
         other = auth_db.create_token(bob["id"])
-        caps.save("alice", "custom", ["knowledge_status"])
-        caps.save("bob", "custom", ["list_documents"])
+        caps.save("alice", "custom", ["cc_status"])
+        caps.save("bob", "custom", ["cc_list_documents"])
 
         async def observe(server, name, arguments):
             gate.wait()
@@ -266,15 +266,15 @@ class PolicyTests(TempAuthDB):
                 self.assertEqual({t.name for t in drive(ms.mcp.list_tools())}, {own})
                 with self.assertRaises(PermissionError):
                     drive(ms.mcp.call_tool(blocked, {}))
-                self.assertEqual(drive(ms.mcp.call_tool(own, {})), ({own}, own == "list_documents"))
+                self.assertEqual(drive(ms.mcp.call_tool(own, {})), ({own}, own == "cc_list_documents"))
                 self.assertIsNone(caps.active_tools.get())
 
         with (mock.patch.object(ms.anyio.to_thread, "run_sync", inline),
               mock.patch.object(ms.mcp, "get_context", new=lambda: request.ctx),
               mock.patch.object(ms.FastMCP, "call_tool", new=observe),
               ThreadPoolExecutor(max_workers=2) as pool):
-            left = pool.submit(exercise, [first, second], "knowledge_status", "list_documents")
-            right = pool.submit(exercise, [other, other], "list_documents", "knowledge_status")
+            left = pool.submit(exercise, [first, second], "cc_status", "cc_list_documents")
+            right = pool.submit(exercise, [other, other], "cc_list_documents", "cc_status")
             left.result()
             right.result()
 
@@ -300,12 +300,12 @@ class PolicyTests(TempAuthDB):
             for action in ("scope", "policy", "revoked"):
                 caps.save("alice", "full")
                 with self.subTest(action), self.assertRaises(PermissionError):
-                    run(ms.mcp.call_tool("get_document", {}))
+                    run(ms.mcp.call_tool("cc_get_document", {}))
                 self.assertIsNone(caps.active_tools.get())
             with mock.patch.object(auth_db, "retrieval_acl_revision", return_value=None):
                 request.headers["authorization"] = "Bearer " + auth_db.create_token(user["id"])
                 with self.assertRaisesRegex(PermissionError, "暂不可核验"):
-                    run(ms.mcp.call_tool("get_document", {}))
+                    run(ms.mcp.call_tool("cc_get_document", {}))
 
     def test_only_the_changed_account_receives_tool_notifications(self):
         self.make_employee()
@@ -325,13 +325,13 @@ class PolicyTests(TempAuthDB):
     def test_ceiling_modes_and_validation(self):
         self.make_employee()
         self.assertEqual(caps.read("alice").effective("answer"),
-                         {"knowledge_qa", "knowledge_digest", "knowledge_status"})
+                         {"cc_knowledge_qa", "cc_knowledge_digest", "cc_status"})
         caps.save("alice", "full")
-        caps.set_limits(["knowledge_search", "get_document"], "knowledge")
-        self.assertEqual(caps.read("alice").effective("answer"), {"get_document"})
-        self.assertEqual(caps.read().effective("query"), {"knowledge_search"})
+        caps.set_limits(["cc_knowledge_search", "cc_get_document"], "knowledge")
+        self.assertEqual(caps.read("alice").effective("answer"), {"cc_get_document"})
+        self.assertEqual(caps.read().effective("query"), {"cc_knowledge_search"})
         with self.assertRaises(ValueError):
-            caps.save("alice", "custom", ["list_documents"])
+            caps.save("alice", "custom", ["cc_list_documents"])
         with self.assertRaises(ValueError):
             caps.set_limits(["unknown"], "full")
         with self.assertRaises(PermissionError):
@@ -339,7 +339,7 @@ class PolicyTests(TempAuthDB):
         caps.save("alice", "custom", [])
         self.assertFalse(caps.read("alice").selection())
         caps.save("alice", "inherit")
-        self.assertEqual(caps.read("alice").selection(), {"knowledge_search"})
+        self.assertEqual(caps.read("alice").selection(), {"cc_knowledge_search"})
 
     def test_admin_settings_use_authenticated_routes(self):
         from src import admin_app
@@ -352,10 +352,10 @@ class PolicyTests(TempAuthDB):
         with self.assertRaises(admin_app.HTTPException):
             admin_app.require_admin_api(request)
         admin = {"username": "manager"}
-        body = admin_app.MCPPolicyBody(default="full", allowed=["list_documents"])
+        body = admin_app.MCPPolicyBody(default="full", allowed=["cc_list_documents"])
         admin_app.api_set_mcp_policy(body, request, admin)
-        self.assertEqual(admin_app.api_mcp_policy(admin)["allowed"], ["list_documents"])
-        self.assertEqual(caps.read().selection(), {"list_documents"})
+        self.assertEqual(admin_app.api_mcp_policy(admin)["allowed"], ["cc_list_documents"])
+        self.assertEqual(caps.read().selection(), {"cc_list_documents"})
 
     def test_admin_preview_and_concurrent_edits(self):
         from src import admin_app
@@ -374,15 +374,15 @@ class PolicyTests(TempAuthDB):
                     self.assertEqual(set(data["presets"][preset]),
                                      caps.Policy(default=preset).effective(expected_mode))
         snapshot = {"default": data["default"], "allowed": data["allowed"]}
-        body = admin_app.MCPPolicyBody(default="full", allowed=["knowledge_status"], expected=snapshot)
+        body = admin_app.MCPPolicyBody(default="full", allowed=["cc_status"], expected=snapshot)
         admin_app.api_set_mcp_policy(body, request, admin)
         self.assertEqual(caps.read("alice").preset, "full")
-        self.assertEqual(caps.read("alice").selection(), {"knowledge_status"})
+        self.assertEqual(caps.read("alice").selection(), {"cc_status"})
         stale = admin_app.MCPPolicyBody(default="knowledge", allowed=[], expected=snapshot)
         with self.assertRaises(admin_app.HTTPException) as caught:
             admin_app.api_set_mcp_policy(stale, request, admin)
         self.assertEqual(caught.exception.status_code, 409)
-        self.assertEqual(caps.read().selection(), {"knowledge_status"})
+        self.assertEqual(caps.read().selection(), {"cc_status"})
 
     def test_token_scoped_list_and_calls_ignore_previous_session_identity(self):
         alice = self.make_employee()
@@ -408,15 +408,15 @@ class PolicyTests(TempAuthDB):
         with mock.patch.object(ms.mcp, "get_context", return_value=SimpleNamespace(request_context=rc)):
             self.assertEqual(names(), set(ms.REGISTERED_TOOLS))
             rc.request.headers["authorization"] = "Bearer "+other
-            self.assertTrue(invoke("list_documents").isError)
+            self.assertTrue(invoke("cc_list_documents").isError)
             self.assertEqual(names(), set(ms.REGISTERED_TOOLS)-caps.DOCUMENTS)
             caps.save("bob", "full")
             run(watcher.check())
             rc.session.send_tool_list_changed.assert_awaited_once()
-            self.assertIn("get_document", names())
+            self.assertIn("cc_get_document", names())
             caps.save("bob", "custom", [])
-            self.assertTrue(invoke("knowledge_status").isError)
-            self.assertTrue(invoke("get_document").isError)
+            self.assertTrue(invoke("cc_status").isError)
+            self.assertTrue(invoke("cc_get_document").isError)
             self.assertEqual(names(), set())
             self.assertIsNone(caps.active_tools.get())
             rc.request.headers.clear()
@@ -477,9 +477,9 @@ class IntegrationTests(IngestHarness):
         token = caps.active_tools.set(caps.ALL - caps.DOCUMENTS)
         try:
             with self.assertRaises(PermissionError):
-                ms._tool_knowledge_search_impl("列出所有文件")
+                ms._tool_cc_knowledge_search_impl("列出所有文件")
             with mock.patch("src.config.get_config", return_value=self.cfg):
-                hits = json.loads(ms._tool_knowledge_search_impl("验收方案"))["matches"]
+                hits = json.loads(ms._tool_cc_knowledge_search_impl("验收方案"))["matches"]
             self.assertEqual(hits[0]["ftp_origin"], changed)
         finally:
             caps.active_tools.reset(token)
@@ -493,13 +493,13 @@ class IntegrationTests(IngestHarness):
         with mock.patch.object(ms.mcp, "get_context", return_value=ctx), \
                 mock.patch("src.embedding.get_embedding_client") as emb:
             emb.return_value.model_available.return_value = True
-            out = run(ms.mcp.call_tool("knowledge_status", {}))
+            out = run(ms.mcp.call_tool("cc_status", {}))
             status = json.loads(out[0][0].text)
             self.assertEqual(set(status["tools"]), caps.read("tester").effective(ms.MCP_MODE))
             self.assertIsNone(caps.active_tools.get())
             caps.set_limits([], "full")
             with self.assertRaises(PermissionError):
-                run(ms.mcp.call_tool("knowledge_status", {}))
+                run(ms.mcp.call_tool("cc_status", {}))
             self.assertEqual(run(ms.mcp.list_tools()), [])
 
     def _settings_app(self):
@@ -517,7 +517,7 @@ class IntegrationTests(IngestHarness):
 
     def test_switch_user_and_stale_browser_form(self):
         auth_db.create_user("second", "test-456")
-        caps.save("second", "custom", ["knowledge_status"])
+        caps.save("second", "custom", ["cc_status"])
         app = self._settings_app().run()
         app.radio[0].set_value("full").run()
         app.session_state["employee"] = "second"
@@ -525,9 +525,9 @@ class IntegrationTests(IngestHarness):
         self.assertFalse(app.exception)
         self.assertFalse(app.error)
         self.assertEqual(app.radio[0].value, "custom")
-        self.assertEqual([t.label.split()[-1] for t in app.toggle if t.value], ["knowledge_status"])
+        self.assertEqual([t.label.split()[-1] for t in app.toggle if t.value], ["cc_status"])
         self.assertEqual(caps.read("tester").preset, "inherit")
-        self.assertEqual(caps.read("second").selection(), {"knowledge_status"})
+        self.assertEqual(caps.read("second").selection(), {"cc_status"})
         app.radio[0].set_value("knowledge").run()
         app.button[0].click().run()
         self.assertEqual(caps.read("second").preset, "knowledge")
@@ -556,14 +556,14 @@ class IntegrationTests(IngestHarness):
         app.radio[0].set_value("knowledge").run()
         app.button[0].click().run()
         self.assertEqual(self._settings_app().run().radio[0].value, "knowledge")
-        caps.set_limits(["list_documents"], "full")
+        caps.set_limits(["cc_list_documents"], "full")
         app.run()
         self.assertTrue(app.warning)
         self.assertEqual(sum(t.value for t in app.toggle), 0)
         app.radio[0].set_value("inherit").run()
         app.button[0].click().run()
         self.assertEqual(caps.read("tester").preset, "inherit")
-        self.assertEqual(caps.read("tester").effective("query"), {"list_documents"})
+        self.assertEqual(caps.read("tester").effective("query"), {"cc_list_documents"})
 
     def test_settings(self):
         # Simulate Streamlit hot reload before either of the other services restarts.
@@ -578,11 +578,11 @@ class IntegrationTests(IngestHarness):
         app.button[0].click().run()
         self.assertEqual(caps.read("tester").preset, "full")
         app.radio[0].set_value("custom").run()
-        next(t for t in app.toggle if "get_document" in t.label).set_value(False).run()
+        next(t for t in app.toggle if "cc_get_document" in t.label).set_value(False).run()
         app.button[0].click().run()
         self.assertFalse(app.exception)
-        self.assertEqual(caps.read("tester").selection(), caps.ALL-{"get_document"})
-        caps.set_limits(["knowledge_status"], "knowledge")
+        self.assertEqual(caps.read("tester").selection(), caps.ALL-{"cc_get_document"})
+        caps.set_limits(["cc_status"], "knowledge")
         app.run()
         self.assertEqual(sum(t.disabled for t in app.toggle), 3)
         app.radio[0].set_value("inherit").run()
