@@ -2,7 +2,7 @@
 
 - query_evidence()：answer_stream 检索半程抽出的独立函数——Evidence/Answer 两个出口共用；
   返回 QAResult（sources/trace/elapsed/usage）+ evidence_meta（coverage 粗判定）；
-- MCP get_document / list_documents：按 document_id 取全文/片段、按权限枚举目录。
+- MCP cc_get_document / cc_list_documents：按 document_id 取全文/片段、按权限枚举目录。
 """
 
 from __future__ import annotations
@@ -135,7 +135,7 @@ class QueryEvidenceTests(IngestHarness):
             with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=([], "alice", {})), \
                  mock.patch("src.config.get_config", return_value=replace(self.cfg, query_understanding=False,
                                                                         rerank_enabled=False)):
-                response = json.loads(mcp_server._tool_knowledge_qa_impl("Xtools 怎么降噪？"))
+                response = json.loads(mcp_server._tool_cc_knowledge_qa_impl("Xtools 怎么降噪？"))
             self.assertTrue(response["refused"])
             self.assertEqual(response["sources"], [])
             self.assertEqual(response["coverage_details"]["generation_status"], "invalidated")
@@ -152,7 +152,7 @@ class QueryEvidenceTests(IngestHarness):
             }],
         }]
         with mock.patch.object(mcp_server, "_answer_in_scope", return_value=result):
-            response = json.loads(mcp_server._tool_knowledge_qa_impl("query"))
+            response = json.loads(mcp_server._tool_cc_knowledge_qa_impl("query"))
         self.assertEqual(response["items"][0]["evidence"][0]["metadata"], {"document_id": "d", "page": "13"})
         self.assertEqual(response["filters_applied"], {})
 
@@ -173,7 +173,7 @@ class QueryEvidenceTests(IngestHarness):
             self.assertTrue(result.sources)
             self.assertEqual(result.evidence_meta["answer_status"], "insufficient_evidence")
             with mock.patch.object(mcp_server, "_answer_in_scope", return_value=result):
-                response = json.loads(mcp_server._tool_knowledge_qa_impl("Xtools 的降噪效果如何？"))
+                response = json.loads(mcp_server._tool_cc_knowledge_qa_impl("Xtools 的降噪效果如何？"))
             self.assertIn("evidence_notice", response)  # 方案A：证据随行信任边界声明
         self.assertTrue(response["refused"])
         self.assertEqual(response["answer_status"], "insufficient_evidence")
@@ -224,7 +224,7 @@ class QueryEvidenceTests(IngestHarness):
             with self.subTest(query=query), \
                  mock.patch("src.pipeline.get_llm_client", side_effect=AssertionError("unexpected generation")):
                 result = answer_question(query, use_llm=True, use_query_understanding=False, use_rerank=False)
-                response = json.loads(mcp_server._tool_knowledge_search_impl(query))
+                response = json.loads(mcp_server._tool_cc_knowledge_search_impl(query))
                 self.assertIn("evidence_notice", response)  # 方案A：证据随行信任边界声明
                 self.assertEqual(result.sources, [])
                 self.assertIn(reason, result.evidence_meta["evidence_support"]["missing"])
@@ -291,7 +291,7 @@ class QueryEvidenceTests(IngestHarness):
         messages = build_messages(result.context, question, evidence_meta=meta)
         self.assertIn("合同截止日不能写成实际完成日", messages[0]["content"])
         with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["hr"], "eve", {})):
-            search = json.loads(mcp_server._tool_knowledge_search_impl(question))
+            search = json.loads(mcp_server._tool_cc_knowledge_search_impl(question))
         self.assertIn("signed.md", {s["source"] for s in search["matches"]})
         self.assertNotIn("delivery.md", {s["source"] for s in search["matches"]})
         self.assertIn("日期规则未确认", search["reason"])
@@ -361,7 +361,7 @@ class MetadataFieldsTests(unittest.TestCase):
 
 
 class McpDocumentToolsTests(IngestHarness):
-    """get_document / list_documents：按权限取全文/分页片段/枚举目录。"""
+    """cc_get_document / cc_list_documents：按权限取全文/分页片段/枚举目录。"""
 
     def setUp(self) -> None:
         super().setUp()
@@ -386,8 +386,8 @@ class McpDocumentToolsTests(IngestHarness):
             return json.loads(getattr(mcp_server, f"_tool_{fn}_impl")(*args, **kwargs))
 
     def test_knowledge_search_exposes_coverage_and_document_id(self):
-        """查询模式响应：coverage 粗判定 + matches 带 document_id（get_document 入口）。"""
-        payload = self._call("knowledge_search", "功能 01 的说明", top_k=3)
+        """查询模式响应：coverage 粗判定 + matches 带 document_id（cc_get_document 入口）。"""
+        payload = self._call("cc_knowledge_search", "功能 01 的说明", top_k=3)
         self.assertIn(payload["coverage"], ("not_found", "partial", "unknown"))
         self.assertTrue(all("document_id" in m and "version" in m
                             for m in payload["matches"]))
@@ -401,10 +401,10 @@ class McpDocumentToolsTests(IngestHarness):
         self.ingest(paths, default_groups=["hr"])
         self.ingest([self.write_note(f"{question} 保密内容。", "finance-only.md")], default_groups=["finance"])
         with mock.patch("src.mcp_server._identity_from_ctx", return_value=(["all", "hr"], "alice", {})):
-            default = self._call("knowledge_search", question, domain="learning")
-            expanded = self._call("knowledge_search", question, domain="learning", top_k=100, max_evidence_tokens=10000)
-            limited = self._call("knowledge_search", question, domain="learning", top_k=12, max_evidence_tokens=1000)
-            self.assertEqual(self._call("knowledge_search", question, domain="learning")["matches"], default["matches"])
+            default = self._call("cc_knowledge_search", question, domain="learning")
+            expanded = self._call("cc_knowledge_search", question, domain="learning", top_k=100, max_evidence_tokens=10000)
+            limited = self._call("cc_knowledge_search", question, domain="learning", top_k=12, max_evidence_tokens=1000)
+            self.assertEqual(self._call("cc_knowledge_search", question, domain="learning")["matches"], default["matches"])
 
         self.assertEqual(default["evidence_budget"]["top_k"], 5)
         self.assertEqual(default["evidence_budget"]["max_evidence_tokens"], 4000)
@@ -440,15 +440,15 @@ class McpDocumentToolsTests(IngestHarness):
 
         question = "设备 DPC-550 的预算"
         with mock.patch("src.pipeline.get_retriever", return_value=SimpleNamespace(retrieve=retrieve)):
-            missing = self._call("knowledge_search", question)
+            missing = self._call("cc_knowledge_search", question)
             self.assertEqual(missing["evidence_budget"]["expanded_by"], [])
             self.assertEqual(missing["evidence_budget"]["top_k"], 5)
             self.assertEqual(missing["coverage_details"]["evidence_support"]["missing"], ["DPC-550"])
             hits[6] = replace(hits[6], text="DPC-550 的预算为 200 万元。")
-            simple = self._call("knowledge_search", "DPC-560 设备说明")
+            simple = self._call("cc_knowledge_search", "DPC-560 设备说明")
             self.assertEqual(simple["evidence_budget"]["top_k"], 5)
             self.assertEqual(simple["evidence_budget"]["expanded_by"], [])
-            result = self._call("knowledge_search", question)
+            result = self._call("cc_knowledge_search", question)
 
         self.assertEqual(result["evidence_budget"]["top_k"], 12)
         self.assertEqual(result["evidence_budget"]["max_evidence_tokens"], 4000)
@@ -457,7 +457,7 @@ class McpDocumentToolsTests(IngestHarness):
 
         hits[:] = [replace(hits[0], text="DPC-550 的预算为 200 万元。" + "背景。" * 1900)]
         with mock.patch("src.pipeline.get_retriever", return_value=SimpleNamespace(retrieve=retrieve)):
-            result = self._call("knowledge_search", question)
+            result = self._call("cc_knowledge_search", question)
         self.assertEqual(result["evidence_budget"]["top_k"], 5)
         self.assertEqual(result["evidence_budget"]["max_evidence_tokens"], 8000)
         self.assertEqual(result["evidence_budget"]["expanded_by"], ["max_evidence_tokens"])
@@ -472,8 +472,8 @@ class McpDocumentToolsTests(IngestHarness):
         hits[6] = replace(hits[6], text="DPC-550 的预算为 200 万元。")
         retrieve = mock.Mock(side_effect=lambda query, *, top_k, **kwargs: hits[:top_k])
         with mock.patch("src.pipeline.get_retriever", return_value=SimpleNamespace(retrieve=retrieve)):
-            auto = self._call("knowledge_search", question)
-            fixed = self._call("knowledge_search", question, top_k=5)
+            auto = self._call("cc_knowledge_search", question)
+            fixed = self._call("cc_knowledge_search", question, top_k=5)
         # V3.9.1：多点/取值类问题在入口即放到渠道上限，显式给小的 top_k 同样放宽
         for payload in (auto, fixed):
             budget = payload["evidence_budget"]
@@ -491,9 +491,9 @@ class McpDocumentToolsTests(IngestHarness):
         retrieve = mock.Mock(side_effect=lambda query, *, top_k, **kwargs: hits[:top_k])
         question = "设备 DPC-550 的预算是多少？"
         with mock.patch("src.pipeline.get_retriever", return_value=SimpleNamespace(retrieve=retrieve)):
-            result = self._call("knowledge_search", question)
+            result = self._call("cc_knowledge_search", question)
             retrieve.assert_called_once()
-            fixed = self._call("knowledge_search", question, max_evidence_tokens=4000)
+            fixed = self._call("cc_knowledge_search", question, max_evidence_tokens=4000)
         budget = result["evidence_budget"]
         self.assertEqual((budget["top_k"], budget["max_evidence_tokens"]), (12, 8000))
         # V3.9.1 预扩容：带「多少」标记的问题在入口即放到渠道上限，两项限制一次解决，
@@ -505,7 +505,7 @@ class McpDocumentToolsTests(IngestHarness):
         self.assertEqual(fixed["coverage_details"]["evidence_support"]["missing"], [])
 
     def test_get_document_full_stitches_single(self):
-        payload = self._call("get_document", [self.document_id], mode="full")
+        payload = self._call("cc_get_document", [self.document_id], mode="full")
         self.assertEqual(payload["total_cards"], 6)
         for i in range(1, 7):
             self.assertIn(f"功能 {i:02d}", payload["full_text"], i)
@@ -516,7 +516,7 @@ class McpDocumentToolsTests(IngestHarness):
         self.assertTrue(all("功能" in s for s in payload["sections"]))
 
     def test_get_document_fragments_paginates(self):
-        payload = self._call("get_document", [self.document_id], page=2, page_size=2,
+        payload = self._call("cc_get_document", [self.document_id], page=2, page_size=2,
                              mode="fragments")
         self.assertEqual(payload["page"], 2)
         self.assertEqual(payload["total_cards"], 6)
@@ -525,7 +525,7 @@ class McpDocumentToolsTests(IngestHarness):
 
     def test_get_document_section_filter(self):
         """章节过滤：只返回章节名包含关键词的卡片。"""
-        payload = self._call("get_document", [self.document_id], mode="full",
+        payload = self._call("cc_get_document", [self.document_id], mode="full",
                              section="功能 03")
         self.assertIn("功能 03", payload["full_text"])
         self.assertNotIn("功能 04", payload["full_text"])
@@ -540,7 +540,7 @@ class McpDocumentToolsTests(IngestHarness):
         from src.vector_store import get_vector_store
         other_id = next(d["document_id"] for d in get_vector_store().list_documents()
                         if d["source"] == "doc2.md")
-        payload = self._call("get_document", [self.document_id, other_id, "doc_不存在"],
+        payload = self._call("cc_get_document", [self.document_id, other_id, "doc_不存在"],
                              mode="full")
         self.assertEqual(payload["total"], 2)
         self.assertEqual(payload["not_found"], ["doc_不存在"])
@@ -555,7 +555,7 @@ class McpDocumentToolsTests(IngestHarness):
         with mock.patch.object(mcp_server, "_identity_from_ctx",
                                return_value=(["finance"], "eve", {"username": "eve"})), \
              contextlib.redirect_stdout(io.StringIO()):
-            denied = self._call("get_document", [self.document_id])
+            denied = self._call("cc_get_document", [self.document_id])
         self.assertTrue(denied.get("refused"))
 
     def test_document_access_is_audited(self):
@@ -563,39 +563,39 @@ class McpDocumentToolsTests(IngestHarness):
         from src import auth_db, mcp_server
         with mock.patch.object(auth_db, "log_doc_access") as mlog, \
              contextlib.redirect_stdout(io.StringIO()):
-            self._call("get_document", self.document_id, mode="full")
-            self._call("list_documents")
+            self._call("cc_get_document", self.document_id, mode="full")
+            self._call("cc_list_documents")
         actions = [c.kwargs.get("action") for c in mlog.call_args_list]
-        self.assertIn("read_document", actions)
-        self.assertIn("list_documents", actions)
+        self.assertIn("cc_get_document", actions)
+        self.assertIn("cc_list_documents", actions)
 
     def test_list_documents_filters_by_permission_and_domain(self):
-        payload = self._call("list_documents")
+        payload = self._call("cc_list_documents")
         self.assertEqual(payload["total"], 1)
-        payload = self._call("list_documents", domain="reference")
+        payload = self._call("cc_list_documents", domain="reference")
         self.assertEqual(payload["total"], 1)
-        payload = self._call("list_documents", domain="learning")
+        payload = self._call("cc_list_documents", domain="learning")
         self.assertEqual(payload["total"], 0)
         from src import mcp_server
         with mock.patch.object(mcp_server, "_identity_from_ctx",
                                return_value=(["finance"], "eve", {"username": "eve"})), \
              contextlib.redirect_stdout(io.StringIO()):
-            denied = self._call("list_documents")
+            denied = self._call("cc_list_documents")
         self.assertEqual(denied["total"], 0)
 
     def test_read_historical_match_by_version_and_status(self):
         p = self.knowledge / "reference/general/doc.md"
         p.write_text("# 新版\n\n只在新版本出现的产品说明。", encoding="utf-8")
         self.ingest([p])
-        search = self._call("knowledge_search", "功能说明", status="expired")
+        search = self._call("cc_knowledge_search", "功能说明", status="expired")
         match = search["matches"][0]
         self.assertEqual(match["status"], "expired")
-        old = self._call("get_document", [match["document_id"]], version=match["version"],
+        old = self._call("cc_get_document", [match["document_id"]], version=match["version"],
                          status=match["status"], mode="full")
         self.assertEqual(old["version"], match["version"])
         self.assertIn("功能 01", old["full_text"])
         self.assertNotIn("只在新版本", old["full_text"])
-        all_versions = self._call("list_documents", status="all", page=2, page_size=1)
+        all_versions = self._call("cc_list_documents", status="all", page=2, page_size=1)
         self.assertEqual(all_versions["total"], 2)
         self.assertEqual(len(all_versions["documents"]), 1)
         self.assertFalse(all_versions["has_more"])

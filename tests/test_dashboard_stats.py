@@ -68,7 +68,7 @@ class DashboardAggregationTests(TempAuthDB):
         seed()
         auth_db.init_db()
         self.assertEqual([row["mcp_context"] for row in auth_db.list_qa_logs()], [{}, {}])
-        diagnostics = {"tool": "knowledge_search", "history_count": 2}
+        diagnostics = {"tool": "cc_knowledge_search", "history_count": 2}
         auth_db.log_qa_event("alice", "研发部", "mcp_http", "追问", mcp_context=diagnostics)
         self.assertEqual(auth_db.list_qa_logs()[0]["mcp_context"], diagnostics)
 

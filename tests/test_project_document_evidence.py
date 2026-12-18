@@ -42,7 +42,7 @@ class ProjectDocumentEvidenceTests(IngestHarness):
         self.assertTrue(all("测评" in s["text"] for s in result.sources))
         with patch.object(mcp_server, "_identity_from_ctx", return_value=([], "bob", {})), \
              patch("src.config.get_config", return_value=self.cfg):
-            search = json.loads(mcp_server._tool_knowledge_search_impl(QUESTION))
+            search = json.loads(mcp_server._tool_cc_knowledge_search_impl(QUESTION))
         self.assertEqual({s["project_id"] for s in search["matches"]}, {self.ids["星云项目"], self.ids["北斗项目"]})
 
     def test_explicit_filter_and_scan_limits_never_claim_full_coverage(self):

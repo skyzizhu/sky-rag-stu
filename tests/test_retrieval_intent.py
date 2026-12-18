@@ -138,7 +138,7 @@ class RetrievalIntentTests(IngestHarness):
         path.write_text("现行手册：差旅住宿标准一线城市每晚 400 元。", encoding="utf-8")
         self.ingest([path])
         with patch.object(mcp_server, "_identity_from_ctx", return_value=(["finance"], "alice", {})):
-            reply = json.loads(mcp_server._tool_knowledge_search_impl(COMPARE, top_k=1))
+            reply = json.loads(mcp_server._tool_cc_knowledge_search_impl(COMPARE, top_k=1))
         self.assertEqual(reply["coverage_details"]["route"], "version_comparison")
         self.assertEqual([m["status"] for m in reply["matches"]], ["active", "expired"])
         self.assertEqual(len({m["version"] for m in reply["matches"]}), 2)
@@ -159,13 +159,13 @@ class RetrievalIntentTests(IngestHarness):
 
         with patch("src.pipeline.get_retriever", return_value=SimpleNamespace(retrieve=retrieve)):
             web, meta = self.evidence(question, use_query_understanding=False)
-            fixed = json.loads(mcp_server._tool_knowledge_search_impl(question, top_k=5))
-            auto = json.loads(mcp_server._tool_knowledge_search_impl(question))
+            fixed = json.loads(mcp_server._tool_cc_knowledge_search_impl(question, top_k=5))
+            auto = json.loads(mcp_server._tool_cc_knowledge_search_impl(question))
             _, distinct_ids = self.evidence("对比新旧版本 DPC-550 和 DPC-551 的预算分别是多少？",
                                            top_k=12, use_query_understanding=False)
             id_question = "对比新旧版本中 DPC-550 和 DPC-551 的实施要求"
-            id_fixed = json.loads(mcp_server._tool_knowledge_search_impl(id_question, top_k=5))
-            id_auto = json.loads(mcp_server._tool_knowledge_search_impl(id_question))
+            id_fixed = json.loads(mcp_server._tool_cc_knowledge_search_impl(id_question, top_k=5))
+            id_auto = json.loads(mcp_server._tool_cc_knowledge_search_impl(id_question))
 
         self.assertEqual(meta["evidence_support"]["status"], "partial")
         self.assertEqual(meta["evidence_support"]["by_side"]["current"]["status"], "supported")
@@ -199,7 +199,7 @@ class RetrievalIntentTests(IngestHarness):
         for question in examples:
             with self.subTest(question=question):
                 _, meta = self.evidence(question, use_query_understanding=False)
-                mcp = json.loads(mcp_server._tool_knowledge_search_impl(question))
+                mcp = json.loads(mcp_server._tool_cc_knowledge_search_impl(question))
                 for details in (meta, mcp["coverage_details"]):
                     support = details["evidence_support"]
                     self.assertEqual(support["status"], "supported")

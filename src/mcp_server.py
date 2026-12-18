@@ -981,7 +981,7 @@ def _tool_cc_get_document_impl(document_ids: list[str], page: int = 1, page_size
         try:
             auth_db.log_doc_access(username=username,
                                    department=str(user.get("department") or ""),
-                                   entry=_ENTRY, action="read_document",
+                                   entry=_ENTRY, action="cc_get_document",
                                    document_id=d,
                                    source=str(meta.get("source") or ""),
                                    detail={"mode": mode,

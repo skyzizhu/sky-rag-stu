@@ -48,7 +48,7 @@ class QueryScopeTests(IngestHarness):
             for alias in ("业务领域", "领域", "业务方向", "主业务领域"):
                 question = f"低空经济{alias}下都有几个项目？"
                 web = pipeline.answer_question(question, config=self.cfg, user_groups=identity[0], username="alice")
-                mcp = json.loads(mcp_server._tool_knowledge_search_impl(question))
+                mcp = json.loads(mcp_server._tool_cc_knowledge_search_impl(question))
                 self.assertEqual(web.evidence_meta["route"], "project_catalog")
                 self.assertEqual(mcp["project_catalog"], web.evidence_meta["project_catalog"])
                 self.assertFalse(mcp["refused"])
@@ -57,12 +57,12 @@ class QueryScopeTests(IngestHarness):
                 self.assertEqual({row["name"] for row in mcp["project_catalog"]["projects"]},
                                  {"低空监管平台", "低空预警平台", "低空巡检平台"})
                 self.assertNotIn("内部备注", web.answer)
-            listing = json.loads(mcp_server._tool_knowledge_search_impl("低空经济业务领域下有哪些项目？"))
+            listing = json.loads(mcp_server._tool_cc_knowledge_search_impl("低空经济业务领域下有哪些项目？"))
             self.assertEqual(listing["project_catalog"]["total"], 3)
-            zero = json.loads(mcp_server._tool_knowledge_search_impl(f"{empty}业务领域下有哪些项目？"))
+            zero = json.loads(mcp_server._tool_cc_knowledge_search_impl(f"{empty}业务领域下有哪些项目？"))
             self.assertFalse(zero["refused"])
             self.assertEqual(zero["project_catalog"]["total"], 0)
-            unknown = json.loads(mcp_server._tool_knowledge_search_impl("不存在业务领域下有哪些项目？"))
+            unknown = json.loads(mcp_server._tool_cc_knowledge_search_impl("不存在业务领域下有哪些项目？"))
             self.assertTrue(unknown["refused"])
             self.assertIn("找不到主业务领域", unknown["reason"])
 
@@ -75,7 +75,7 @@ class QueryScopeTests(IngestHarness):
                                     ("低空经济领域下低空监管平台项目下有哪些资料文件？", 4)):
                 with self.subTest(question=question):
                     web, meta = self.evidence(question)
-                    mcp = json.loads(mcp_server._tool_knowledge_search_impl(question))
+                    mcp = json.loads(mcp_server._tool_cc_knowledge_search_impl(question))
                     self.assertEqual(meta["route"], "catalog")
                     self.assertEqual(mcp["coverage_details"]["route"], "catalog")
                     self.assertEqual(meta["matched_documents"], total)
@@ -96,7 +96,7 @@ class QueryScopeTests(IngestHarness):
     def test_mcp_raw_question_and_exact_type_argument(self):
         with mock.patch.object(mcp_server, "_identity_from_ctx",
                                return_value=(["engineering"], "alice", {})):
-            result = json.loads(mcp_server._tool_knowledge_search_impl(
+            result = json.loads(mcp_server._tool_cc_knowledge_search_impl(
                 "查「低空监管平台」项目的验收资料", doc_type="验收报告"))
         self.assertEqual({s["source"] for s in result["matches"]}, {"report.md", "purchase.md"})
         self.assertEqual(result["filters_applied"]["project_id"], [self.regulatory])
@@ -278,7 +278,7 @@ class QueryScopeTests(IngestHarness):
         self.assertEqual({s["source"] for s in result.sources}, {"charter.md", "unlinked.md"})
         with mock.patch.object(mcp_server, "_identity_from_ctx",
                                return_value=(["engineering"], "alice", {})):
-            mcp = json.loads(mcp_server._tool_knowledge_search_impl("天枢项目目前预算是多少？"))
+            mcp = json.loads(mcp_server._tool_cc_knowledge_search_impl("天枢项目目前预算是多少？"))
         self.assertEqual(mcp["filters_applied"]["project_id"], [full])
         self.assertEqual({s["source"] for s in mcp["matches"]}, {"charter.md", "unlinked.md"})
 
@@ -317,7 +317,7 @@ class QueryScopeTests(IngestHarness):
                 self.assertEqual(meta["route"], "catalog")
                 self.assertEqual({row["source"] for row in result.sources}, {"report.md", "plan.md", "purchase.md"})
         with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "guest", {})):
-            result = json.loads(mcp_server._tool_knowledge_search_impl(
+            result = json.loads(mcp_server._tool_cc_knowledge_search_impl(
                 "这个项目的验收材料有哪些？", project="低空监管平台"))
         self.assertEqual({row["source"] for row in result["matches"]}, {"report.md", "purchase.md"})
 
@@ -340,8 +340,8 @@ class QueryScopeTests(IngestHarness):
             self.assertEqual(meta["metadata_scope"]["project"], "低空监管平台")
             with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})), \
                  mock.patch("src.config.get_config", return_value=replace(self.cfg, query_understanding=False)):
-                search = json.loads(mcp_server._tool_knowledge_search_impl(question, history=history))
-                qa = json.loads(mcp_server._tool_knowledge_qa_impl(question, history=history))
+                search = json.loads(mcp_server._tool_cc_knowledge_search_impl(question, history=history))
+                qa = json.loads(mcp_server._tool_cc_knowledge_qa_impl(question, history=history))
         self.assertEqual(search["filters_applied"]["project_id"], [self.regulatory])
         self.assertEqual({item["source"] for item in search["matches"]}, {"report.md", "purchase.md", "plan.md"})
         self.assertEqual({item["source"] for item in qa["sources"]}, {"report.md", "purchase.md", "plan.md"})
@@ -368,12 +368,12 @@ class QueryScopeTests(IngestHarness):
         note = self.write_note("天枢项目的验收材料已归档。", "tender.md")
         self.ingest([note], default_project_id=project, default_groups=["all"])
         with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})):
-            search = json.loads(mcp_server._tool_knowledge_search_impl("验收材料", project="天枢"))
+            search = json.loads(mcp_server._tool_cc_knowledge_search_impl("验收材料", project="天枢"))
             self.assertEqual(search["filters_applied"]["project_id"], [project])
             self.assertEqual({row["source"] for row in search["matches"]}, {"tender.md"})
             projects.save_project(projects.ProjectFields("天枢专案", None, None, [], ""))
             with mock.patch.object(mcp_server, "_answer_in_scope") as run:
-                error = json.loads(mcp_server._tool_knowledge_search_impl("验收材料", project="天枢"))
+                error = json.loads(mcp_server._tool_cc_knowledge_search_impl("验收材料", project="天枢"))
                 self.assertIn("匹配多个主档", error["error"])
                 run.assert_not_called()
         bad, good = auth_db.list_qa_logs(limit=2, username="alice")
@@ -386,8 +386,8 @@ class QueryScopeTests(IngestHarness):
                    {"role": "assistant", "content": "好的。"}]
         with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})), \
              mock.patch.object(mcp_server, "_answer_in_scope") as run:
-            for tool, result_key in ((mcp_server._tool_knowledge_search_impl, "matches"),
-                                     (mcp_server._tool_knowledge_qa_impl, "sources")):
+            for tool, result_key in ((mcp_server._tool_cc_knowledge_search_impl, "matches"),
+                                     (mcp_server._tool_cc_knowledge_qa_impl, "sources")):
                 reply = json.loads(tool("它的验收资料有哪些？", project=self.regulatory, history=history))
                 self.assertEqual(reply["coverage_details"]["scope_issue"], "conflict")
                 self.assertEqual(reply[result_key], [])
@@ -395,7 +395,7 @@ class QueryScopeTests(IngestHarness):
             run.assert_not_called()
         log = auth_db.list_qa_logs(limit=1, username="alice")[0]
         self.assertEqual(log["mcp_context"], {
-            "tool": "knowledge_qa", "input_mode": "project_and_history", "history_count": 3,
+            "tool": "cc_knowledge_qa", "input_mode": "project_and_history", "history_count": 3,
             "project_source": "project_argument", "scope_issue": "conflict",
         })
 
@@ -403,11 +403,11 @@ class QueryScopeTests(IngestHarness):
         history = [{"role": "user", "content": "先看低空预警平台项目。"}]
         with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})):
             question = "它的验收资料有哪些？"
-            explicit = json.loads(mcp_server._tool_knowledge_search_impl(
+            explicit = json.loads(mcp_server._tool_cc_knowledge_search_impl(
                 question, project=self.regulatory, history=history))
             self.assertEqual({row["source"] for row in explicit["matches"]},
                              {"plan.md", "report.md", "purchase.md"})
-            inferred = json.loads(mcp_server._tool_knowledge_search_impl(question, history=history))
+            inferred = json.loads(mcp_server._tool_cc_knowledge_search_impl(question, history=history))
             self.assertEqual({row["source"] for row in inferred["matches"]}, {"warning.md"})
         self.assertEqual(auth_db.list_qa_logs(limit=1, username="alice")[0]["mcp_context"]["project_source"],
                          "history")
@@ -418,7 +418,7 @@ class QueryScopeTests(IngestHarness):
                     default_project_id=project, default_groups=["finance"])
         history = [{"role": "user", "content": "先看「仅财务可见项目」。"}]
         with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})):
-            reply = json.loads(mcp_server._tool_knowledge_search_impl("它的验收资料有哪些？", history=history))
+            reply = json.loads(mcp_server._tool_cc_knowledge_search_impl("它的验收资料有哪些？", history=history))
         self.assertEqual(reply["filters_applied"]["project_id"], [project])
         self.assertEqual(reply["matches"], [])
         self.assertTrue(reply["refused"])
@@ -456,8 +456,8 @@ class QueryScopeTests(IngestHarness):
                 with self.subTest(correction=correction):
                     history = [previous, {"role": "user", "content": correction}]
                     web, _ = self.evidence(question, history=history, use_llm=False)
-                    search = json.loads(mcp_server._tool_knowledge_search_impl(question, history=history))
-                    qa = json.loads(mcp_server._tool_knowledge_qa_impl(question, history=history))
+                    search = json.loads(mcp_server._tool_cc_knowledge_search_impl(question, history=history))
+                    qa = json.loads(mcp_server._tool_cc_knowledge_qa_impl(question, history=history))
                     self.assertEqual(web.filters["project_id"], target)
                     self.assertEqual(search["filters_applied"]["project_id"], target)
                     for sources in (web.sources, search["matches"], qa["sources"]):
@@ -486,7 +486,7 @@ class QueryScopeTests(IngestHarness):
             self.assertEqual(result.filters["project_id"], [self.regulatory])
             with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})), \
                  mock.patch("src.config.get_config", return_value=replace(self.cfg, query_understanding=False)):
-                search = json.loads(mcp_server._tool_knowledge_search_impl(question, history=history))
+                search = json.loads(mcp_server._tool_cc_knowledge_search_impl(question, history=history))
         self.assertEqual(search["filters_applied"]["project_id"], [self.regulatory])
         self.assertEqual({item["source"] for item in search["matches"]}, {"report.md", "purchase.md", "plan.md"})
 
@@ -553,7 +553,7 @@ class QueryScopeTests(IngestHarness):
         self.assertEqual(revoked.filters["project_id"], [self.regulatory])
         self.assertFalse(revoked.sources)
         with mock.patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})):
-            search = json.loads(mcp_server._tool_knowledge_search_impl(
+            search = json.loads(mcp_server._tool_cc_knowledge_search_impl(
                 followup, history=[{"role": "user", "content": "查低空治理平台"}]))
         self.assertEqual(search["filters_applied"]["project_id"], [self.regulatory])
         self.assertFalse(search["matches"])
@@ -655,12 +655,12 @@ class QueryScopeTests(IngestHarness):
              mock.patch("src.pipeline.get_llm_client") as client:
             chat = client.return_value.chat
             chat.return_value = (json.dumps({"inventory_intent": True, "inventory_domain": "项目"}), 0.0)
-            answer = json.loads(mcp_server._tool_knowledge_qa_impl("项目文件清单"))
+            answer = json.loads(mcp_server._tool_cc_knowledge_qa_impl("项目文件清单"))
             self.assertEqual(answer["coverage_details"]["route"], "catalog")
             self.assertEqual({row["source"] for row in answer["sources"]}, {"project.md"})
             chat.assert_called_once()
             client.reset_mock()
-            evidence = json.loads(mcp_server._tool_knowledge_search_impl("项目文件夹里有哪些文档？"))
+            evidence = json.loads(mcp_server._tool_cc_knowledge_search_impl("项目文件夹里有哪些文档？"))
             self.assertEqual(evidence["coverage_details"]["route"], "catalog")
             client.assert_not_called()
 

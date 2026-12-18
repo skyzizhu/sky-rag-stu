@@ -80,8 +80,8 @@ class ProjectComparisonTests(IngestHarness):
     def test_mcp_qa_and_search_reuse_comparison_and_identity(self):
         with patch.object(mcp_server, "_identity_from_ctx", return_value=(["engineering"], "alice", {})), \
              patch("src.config.get_config", return_value=replace(self.cfg, query_understanding=False)):
-            qa = json.loads(mcp_server._tool_knowledge_qa_impl(HIGHEST))
-            search = json.loads(mcp_server._tool_knowledge_search_impl(HIGHEST, top_k=12, max_evidence_tokens=8000))
+            qa = json.loads(mcp_server._tool_cc_knowledge_qa_impl(HIGHEST))
+            search = json.loads(mcp_server._tool_cc_knowledge_search_impl(HIGHEST, top_k=12, max_evidence_tokens=8000))
         self.assertEqual(qa["coverage"], "partial")
         self.assertIn("无法计算全部项目", qa["answer"])
         self.assertEqual({row["source"] for row in search["matches"]}, {"a.md", "b.md"})
@@ -110,7 +110,7 @@ class ProjectComparisonTests(IngestHarness):
 
         with patch.object(pipeline, "query_evidence", side_effect=query), \
              patch.object(pipeline, "get_retriever", return_value=SimpleNamespace(retrieve=retrieve)):
-            response = json.loads(mcp_server._tool_knowledge_search_impl(question))
+            response = json.loads(mcp_server._tool_cc_knowledge_search_impl(question))
         return sky, other, questions, response
 
     def test_mcp_comparison_redistributes_only_to_project_with_budget_omission(self):

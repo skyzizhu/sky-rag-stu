@@ -263,7 +263,7 @@ class Snapshot:
         return self._splice(text, replacements)
 
     def codes_to_terms(self, text: str) -> str:
-        """把被替换条目的代号还原成全称（MCP get_document 章节参数回转用）。"""
+        """把被替换条目的代号还原成全称（MCP cc_get_document 章节参数回转用）。"""
         if not self.replaced_ids or not text:
             return text
         replacements = [(hit, hit.variant.entry.term) for hit in self.find(text)

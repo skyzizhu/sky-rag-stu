@@ -1,4 +1,4 @@
-"""MCP knowledge_search 多点意图预扩容的纯函数测试（不触真实检索服务）。"""
+"""MCP cc_knowledge_search 多点意图预扩容的纯函数测试（不触真实检索服务）。"""
 
 import unittest
 

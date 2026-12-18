@@ -251,7 +251,7 @@ CREATE TABLE IF NOT EXISTS doc_access_logs (
     username TEXT NOT NULL DEFAULT '',
     department TEXT NOT NULL DEFAULT '',
     entry TEXT NOT NULL DEFAULT '',      -- mcp_http / mcp_stdio / web
-    action TEXT NOT NULL DEFAULT '',     -- read_document / list_documents
+    action TEXT NOT NULL DEFAULT '',     -- cc_get_document / cc_list_documents
     document_id TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT '',
     detail TEXT NOT NULL DEFAULT '{}',   -- JSON（mode/page/结果规模等）
@@ -1199,7 +1199,7 @@ def log_doc_access(username: str, department: str, entry: str, action: str,
     """记录一次对知识文档的访问（读取全文/分页片段/枚举目录）。失败不抛出。
 
     合规口径（方案 §9.2）：谁在哪次操作中看到了哪篇知识，必须可追溯——
-    knowledge_search/qa 的命中已记录在 qa_logs.sources，这里只补文档级访问。
+    cc_knowledge_search/qa 的命中已记录在 qa_logs.sources，这里只补文档级访问。
     """
     try:
         with _connect() as conn:

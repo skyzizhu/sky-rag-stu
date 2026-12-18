@@ -41,7 +41,7 @@ class OutboundObjTests(unittest.TestCase):
 
 
 class KnowledgeQaOutboundTests(unittest.TestCase):
-    """knowledge_qa 返回内容：仅「敏感∧总开关」条目被替换。"""
+    """cc_knowledge_qa 返回内容：仅「敏感∧总开关」条目被替换。"""
 
     def _qa_result(self) -> QAResult:
         return QAResult(
@@ -58,7 +58,7 @@ class KnowledgeQaOutboundTests(unittest.TestCase):
         这里对 impl 输出直接应用包装层用的同一个 _outbound_json 验证转换。"""
         result = self._qa_result()
         with mock.patch.object(mcp_server, "_run_context_query", return_value=(result, None)):
-            return mcp_server._tool_knowledge_qa_impl("军委预算多少", 5, None, None,
+            return mcp_server._tool_cc_knowledge_qa_impl("军委预算多少", 5, None, None,
                                                       None, None)
 
     def test_sensitive_replaced_when_switch_on(self):

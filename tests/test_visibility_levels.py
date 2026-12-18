@@ -58,10 +58,10 @@ class VisibilityLevelTests(IngestHarness):
                                   if document_visible(d, [group], username)}, expected)
                 with mock.patch.object(mcp_server, "_identity_from_ctx",
                                        return_value=([group], username, {"department": group})):
-                    result = json.loads(mcp_server._tool_list_documents_impl())
+                    result = json.loads(mcp_server._tool_cc_list_documents_impl())
                     self.assertEqual({d["source"] for d in result["documents"]}, expected)
                     doc = next(d for d in documents if d["path"] == restricted)
-                    read = json.loads(mcp_server._tool_get_document_impl([doc["document_id"]]))
+                    read = json.loads(mcp_server._tool_cc_get_document_impl([doc["document_id"]]))
                     self.assertEqual(read["total"], int("restricted.md" in expected))
         self.assertEqual(self._sources(["hr"], "alice", {"classification": "公开"}), {"public.md"})
         self.assertEqual(self._sources(["hr"], "alice", {"classification": "内部"}), {"internal.md"})

@@ -39,19 +39,6 @@ def checked(names):
     return frozenset(names)
 
 
-# 2026-12-18 工具更名（cc_ 前缀，根治与客户端内置工具的同名冲突）：
-# 存量策略/偏好里存的还是旧名，读取时映射为新名（幂等；新名原样通过）。
-_RENAMED_TOOLS = {"knowledge_search": "cc_knowledge_search", "knowledge_qa": "cc_knowledge_qa",
-                  "knowledge_digest": "cc_knowledge_digest", "knowledge_status": "cc_status",
-                  "get_document": "cc_get_document", "list_documents": "cc_list_documents"}
-
-
-def _migrated(names):
-    if not isinstance(names, list):
-        return names
-    return list(dict.fromkeys(_RENAMED_TOOLS.get(n, n) for n in names))
-
-
 @dataclass(frozen=True)
 class Policy:
     allowed: frozenset[str] = ALL
@@ -87,9 +74,9 @@ def _policy(conn, username):
     """, (username,)).fetchone()
     if username is not None and row["id"] is None:
         raise PermissionError("Invalid MCP account")
-    return Policy(checked(_migrated(json.loads(row["allowed"]))) if row["allowed"] is not None else ALL,
+    return Policy(checked(json.loads(row["allowed"])) if row["allowed"] is not None else ALL,
                   row["default_preset"] or DEFAULT_PRESET, row["preset"] or "inherit",
-                  checked(_migrated(json.loads(row["enabled"]))) if row["enabled"] is not None else frozenset(),
+                  checked(json.loads(row["enabled"])) if row["enabled"] is not None else frozenset(),
                   owner_id=row["id"])
 
 
